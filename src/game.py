@@ -34,8 +34,14 @@ PLAYER_R = 16
 ORB_R = 8
 # Same orb density as the original 800 x 600 arena with 8 orbs (so 200 here).
 ORB_COUNT = round(8 * (WORLD["w"] * WORLD["h"]) / (800 * 600))
-SPAWN_MARGIN = 100               # keep new players this far from the walls
 MAX_PLAYERS = 16
+
+# Spiky walls, dying and respawning.
+SPIKE = 14               # px; spikes stick this far into the arena. Touching a tip kills.
+RESPAWN_DELAY = 1.5      # s between dying and coming back
+SPAWN_PROTECTION = 1.0   # s after (re)spawning during which you can't die (orb blinks)
+SPAWN_MARGIN = 150       # spawn at least this far from the walls...
+SPAWN_SPACING = 120      # ...and from other players (best effort)
 
 # Slippery-ground movement. The browser simulates its own orb with these values.
 PHYSICS = {
@@ -60,7 +66,7 @@ MSG_BURST = 40          # ...with bursts up to this many (e.g. after a lag spike
 HEARTBEAT = 1.0         # s; browsers that aren't moving send a "ping" this often
 
 MAX_BUDGET = PHYSICS["maxSpeed"] * SPEED_SLACK * LAG_ALLOWANCE
-PUBLIC_FIELDS = ("id", "name", "color", "x", "y", "vx", "vy", "score")
+PUBLIC_FIELDS = ("id", "name", "color", "x", "y", "vx", "vy", "score", "dead", "protectedUntil")
 
 
 # ---------------------------------------------------------------------------
@@ -196,6 +202,8 @@ class Game:
         self.handlers = {}      # event kind -> function(game, event, changes)
         self.entities = {}      # things that move on their own (enemies, ...): id -> dict with a Path
         self.dirty = set()      # player ids whose saved copy must be updated
+        self.changes = []       # changes waiting for the next batched "tick" message
+        self.on("respawn", respawn_player)
 
     # ----- game clock -----
     def on(self, kind, handler):
@@ -208,16 +216,26 @@ class Game:
     def advance(self, now, out):
         """Catch the room up to `now`: run every due event in time order (each at its
         own game time), then send all resulting changes as one batched message."""
+        self.run_due(now)
+        self.flush(out)
+
+    def run_due(self, now):
         now = max(now, self.time)  # the clock never runs backwards
-        changes = []
         while (event := self.events.pop_due(now)) is not None:
             self.time = max(self.time, event.at)
             handler = self.handlers.get(event.kind)
             if handler:
-                handler(self, event, changes)
+                handler(self, event, self.changes)
         self.time = now
-        if changes:
-            out.to_all({"type": "tick", "t": round(now, 3), "changes": changes})
+
+    def emit(self, change):
+        """Queue a change (death, respawn, spawn...) for the next batched tick message."""
+        self.changes.append(change)
+
+    def flush(self, out):
+        if self.changes:
+            out.to_all({"type": "tick", "t": round(self.time, 3), "changes": self.changes})
+            self.changes = []
 
     def reset_world(self):
         """Room became empty: drop everything that lives on the clock."""
@@ -227,15 +245,18 @@ class Game:
     # ----- players joining and leaving -----
     def add_player(self, name, now, out):
         self.advance(now, out)
+        x, y = self.safe_spot()
         p = {
             "id": uuid.uuid4().hex[:8],
             "name": name,
             "color": f"hsl({self.rng.randint(0, 359)} 80% 60%)",
-            "x": float(self.rng.randint(SPAWN_MARGIN, WORLD["w"] - SPAWN_MARGIN)),
-            "y": float(self.rng.randint(SPAWN_MARGIN, WORLD["h"] - SPAWN_MARGIN)),
+            "x": x,
+            "y": y,
             "vx": 0.0,
             "vy": 0.0,
             "score": 0,
+            "dead": False,
+            "protectedUntil": now + SPAWN_PROTECTION,  # can't die until then (orb blinks)
             # server-only bookkeeping
             "epoch": 0,             # bumped whenever the server overrides this player
             "t": now,               # when x/y/vx/vy were last set
@@ -251,7 +272,11 @@ class Game:
 
     def restore_player(self, p):
         """Re-add a player from their saved copy (after the room was restarted)."""
+        p.setdefault("dead", False)          # saved by an older version
+        p.setdefault("protectedUntil", 0.0)
         self.players[p["id"]] = p
+        if p["dead"]:  # their respawn event was lost with the old room: bring them back now
+            self.schedule(self.time, "respawn", player=p["id"])
 
     def remove_player(self, player_id, now, out):
         if self.players.pop(player_id, None) is None:
@@ -272,6 +297,7 @@ class Game:
             "view": VIEW,
             "playerRadius": PLAYER_R,
             "orbRadius": ORB_R,
+            "spike": SPIKE,
             "physics": PHYSICS,
             "players": [public(p) for p in self.players.values()],
             "orbs": self.orbs,
@@ -296,11 +322,15 @@ class Game:
         p["tokens"] -= 1
 
         # Every accepted message (moves and heartbeat pings) drives the game clock.
-        self.advance(now, out)
+        self.run_due(now)
+        self.handle_move(p, parse_message(message), now, out)
+        self.flush(out)  # one batched tick with everything that happened (deaths, respawns...)
 
-        msg = parse_message(message)
+    def handle_move(self, p, msg, now, out):
         if msg is None or msg["type"] != "move":
             return  # junk, or a heartbeat ping (already did its job above)
+        if p["dead"]:
+            return  # waiting to respawn
         if msg["epoch"] != p["epoch"]:
             return  # sent before this player received our last correction
 
@@ -308,18 +338,59 @@ class Game:
         bumped = self.resolve_collisions(p, now)
         if bumped:
             corrected = True
-        scored = self.collect_orbs(p)
+
+        # Spiky walls: anyone touching them dies, including players knocked into them.
+        for q in (p, *bumped):
+            if self.touches_spikes(q):
+                self.kill(q, now, "spikes")
+
+        eaten = [] if p["dead"] else self.collect_orbs(p)
         if corrected:
             p["epoch"] += 1
 
         # Everyone else always hears about the move; the mover only when we changed it.
-        out.to_all({"type": "move", **state(p), "bump": bool(bumped)}, skip=None if corrected else p["id"])
+        # (Players who just died are covered by the "death" change instead.)
+        if not p["dead"]:
+            out.to_all({"type": "move", **state(p), "bump": bool(bumped)}, skip=None if corrected else p["id"])
         for q in bumped:
-            out.to_all({"type": "move", **state(q), "bump": True})
-        if scored:
+            if not q["dead"]:
+                out.to_all({"type": "move", **state(q), "bump": True})
+        if eaten:
             # Only the orbs that were replaced, not the whole list (200 orbs ~ 4 KB).
             out.to_all({"type": "score", "id": p["id"], "score": p["score"],
-                        "orbs": [{"i": i, **self.orbs[i]} for i in scored]})
+                        "orbs": [{"i": i, **self.orbs[i]} for i in eaten]})
+
+    # ----- dying and respawning -----
+    def touches_spikes(self, p):
+        reach = PLAYER_R + SPIKE
+        return (p["x"] <= reach or p["x"] >= WORLD["w"] - reach
+                or p["y"] <= reach or p["y"] >= WORLD["h"] - reach)
+
+    def kill(self, p, now, cause):
+        """The server decides deaths. Returns True if the player died."""
+        if p["dead"] or now < p["protectedUntil"]:
+            return False
+        was = p["score"]
+        p.update(dead=True, score=0, vx=0.0, vy=0.0, t=now)
+        self.dirty.add(p["id"])
+        self.emit({"kind": "death", "id": p["id"], "x": round(p["x"], 1), "y": round(p["y"], 1),
+                   "cause": cause, "was": was, "respawnAt": round(now + RESPAWN_DELAY, 3)})
+        self.schedule(now + RESPAWN_DELAY, "respawn", player=p["id"])
+        return True
+
+    def safe_spot(self):
+        """A random spot away from the walls and (if possible) from other players."""
+        best, best_gap = None, -1.0
+        for _ in range(30):
+            x = self.rng.uniform(SPAWN_MARGIN, WORLD["w"] - SPAWN_MARGIN)
+            y = self.rng.uniform(SPAWN_MARGIN, WORLD["h"] - SPAWN_MARGIN)
+            gap = min((math.hypot(q["x"] - x, q["y"] - y) for q in self.players.values() if not q["dead"]),
+                      default=math.inf)
+            if gap >= SPAWN_SPACING:
+                return round(x, 1), round(y, 1)
+            if gap > best_gap:
+                best, best_gap = (round(x, 1), round(y, 1)), gap
+        return best
 
     # ----- game rules -----
     def apply_move(self, p, msg, now):
@@ -350,7 +421,7 @@ class Game:
         bumped = []
         min_dist = 2 * PLAYER_R
         for q in self.players.values():
-            if q["id"] == p["id"]:
+            if q["id"] == p["id"] or q["dead"]:
                 continue
 
             # Where is q probably right now? Its last report plus a little extrapolation.
@@ -419,6 +490,22 @@ class Game:
             "x": self.rng.randint(ORB_R * 2, WORLD["w"] - ORB_R * 2),
             "y": self.rng.randint(ORB_R * 2, WORLD["h"] - ORB_R * 2),
         }
+
+
+# ---------------------------------------------------------------------------
+# Timed events
+# ---------------------------------------------------------------------------
+def respawn_player(game, event, changes):
+    """Event: a dead player comes back at a safe spot, briefly protected."""
+    p = game.players.get(event.data["player"])
+    if p is None or not p["dead"]:
+        return  # left the room meanwhile
+    x, y = game.safe_spot()
+    p.update(x=x, y=y, vx=0.0, vy=0.0, dead=False, t=event.at,
+             protectedUntil=event.at + SPAWN_PROTECTION, budget=MAX_BUDGET)
+    p["epoch"] += 1  # anything their browser sent before this is now stale
+    game.dirty.add(p["id"])
+    changes.append({"kind": "respawn", **state(p), "protectedUntil": round(p["protectedUntil"], 3)})
 
 
 # ---------------------------------------------------------------------------

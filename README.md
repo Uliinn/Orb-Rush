@@ -2,7 +2,7 @@
 
 A tiny real-time multiplayer browser game, built as an experiment to **try out Cloudflare Workers**: specifically, how far you can get with a serverless platform, a stateful game server written in **Python**, and nothing but the free plan.
 
-Players are coloured circles in a shared 4000 × 3000 arena; the camera follows your orb, with a minimap in the corner. Move around, grab the glowing orbs, and climb the live scoreboard. Anyone who opens the same room name joins the same game, on desktop or mobile.
+Players are coloured circles in a shared 4000 × 3000 arena; the camera follows your orb, with a minimap in the corner. Move around on slippery ground, grab the glowing orbs, bump other players, and climb the live scoreboard. But the walls are lined with spikes: touch them and you explode, lose your score, and respawn. Anyone who opens the same room name joins the same game, on desktop or mobile.
 
 > This is a learning project, not a production game. It exists to explore the Cloudflare Workers platform.
 
@@ -42,6 +42,7 @@ Players are coloured circles in a shared 4000 × 3000 arena; the camera follows 
    - **Anti-cheat:** each player has a distance budget that refills at max speed (plus 15% slack) and can save up at most 0.5 s for lag, and a message rate limit (25/s, bursts of 40). Moves beyond the budget are clamped and the player is sent a correction.
    - **Bouncing:** the server detects player-vs-player contact, separates the orbs and exchanges momentum along the hit direction, fully elastically (a fast orb pushes a slow one harder, and no speed is lost), then corrects both players.
    - **Orb pickups** are decided by the server, so scores can't be faked.
+   - **Deaths** too: touching the spiky walls (also when knocked into them) kills. The respawn 1.5 s later is a timed event in the game loop, at a safe spot, with 1 s of spawn protection.
    - Every server correction bumps that player's **epoch**. Browsers echo their epoch with each move, so moves sent before a correction arrived are ignored and lag can't undo a bounce.
 6. Browsers show corrections as a quick glide rather than a snap, and project other players along their velocity between updates.
 
@@ -61,7 +62,7 @@ A Durable Object alarm firing 20 times a second would use up the free plan's req
 |---|---|---|
 | client → server | `move` | `x`, `y`, `vx`, `vy`, `epoch` |
 | client → server | `ping` | heartbeat, at least once per second while not moving |
-| server → client | `tick` | `t` (server time), `changes` (batched results of timed events) |
+| server → client | `tick` | `t` (server time), `changes`: batched `death` / `respawn` (and later enemy) changes |
 | server → client | `welcome` | your `id`, `world` and `view` size, `physics` settings, all `players`, all `orbs` |
 | server → client | `join` / `leave` | the player / their `id` |
 | server → client | `move` | `id`, `x`, `y`, `vx`, `vy`, `epoch`, `bump` (sent back to you only when the server corrected you) |

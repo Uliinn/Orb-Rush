@@ -12,17 +12,6 @@ Feature wishlist and progress tracker for Orb Rush.
 
 ## To do
 
-- [ ] **Dying and respawning**
-  - Players can die. When they do, their score resets to 0 and they respawn at a random safe spot.
-  - **Cause of death: spiky walls.** The world edges are lined with spikes. Touching a wall kills you.
-    - Draw the spikes along every edge so it's obvious they're deadly.
-    - Combined with slippery ground and bouncing, players can glide into the walls by mistake or be knocked into them.
-    - The server checks wall contact (orb touches the edge), instead of clamping the position inside the arena as it does now.
-    - This answers the open edge questions in **Slippery ground** and **Bigger world**: walls kill rather than stop or bounce.
-  - The server decides deaths, not the browser, so it can't be faked or avoided.
-  - **Explosion effect:** when an orb dies, it bursts into small particles in its colour that fly outwards and fade over about half a second. Everyone nearby sees it.
-  - Short respawn delay (about 1–2 s), maybe with a "You died, score was X" message.
-  - Brief spawn protection (about 1 s, orb blinks) so you can't die again right away.
 - [ ] **Enemy triangles (NPCs)**
   - Evil triangles: black fill with red edges, pointing in the direction they move.
   - **Two types:**
@@ -43,6 +32,15 @@ Feature wishlist and progress tracker for Orb Rush.
 _Nothing in progress._
 
 ## Done
+
+- [x] **Dying and respawning** (2026-12-14, tested locally, not deployed yet)
+  - Spiky walls: spikes stick 14 px into the arena (`SPIKE` in `src/game.py`); touching a spike tip kills. Drawn along every edge.
+  - The server decides deaths, including players knocked into the spikes by a bounce.
+  - Death: score resets to 0, everyone sees a particle explosion in the orb's colour (~0.5 s), and you see "You died! Score was X · respawning in …".
+  - Respawn is a timed event in the game loop, 1.5 s later, at a safe spot (≥150 px from walls, ≥120 px from other players). Dead browsers ping 4×/s so the respawn isn't delayed by the heartbeat.
+  - Spawn protection 1 s (on join and on respawn): the orb blinks and can't die.
+  - Tested with 7 unit tests and on the real runtime (respawned 1.52 s after dying).
+  - Limitation: a hacked browser could refuse to keep gliding after a bounce and so dodge spikes it was pushed towards. The server decides every death, but it doesn't simulate players' physics.
 
 - [x] **Bigger world with a following camera** (2026-12-14, tested locally, not deployed yet)
   - World 4000 × 3000; each player sees an 800 × 600 view (`WORLD` / `VIEW` in `src/game.py`, sent to browsers).

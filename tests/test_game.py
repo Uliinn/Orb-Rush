@@ -176,6 +176,96 @@ class WorldTests(unittest.TestCase):
         self.assertLess(len(json.dumps(scores[0])), 200)
 
 
+class DeathTests(unittest.TestCase):
+    def setUp(self):
+        self.game = Game(now=0.0, rng=random.Random(5))
+        self.a = self.game.add_player("Alice", 0.0, Outbox())
+        self.b = self.game.add_player("Bob", 0.0, Outbox())
+        self.a.update(x=500.0, y=500.0, score=7)
+        self.b.update(x=1500.0, y=1500.0)
+
+    def changes(self, out, kind):
+        return [c for m in sent(out, "tick") for c in m["changes"] if c["kind"] == kind]
+
+    def walk(self, p, x, y, now):
+        out = Outbox()
+        self.game.handle(p["id"], move(p, x, y), now, out)
+        return out
+
+    def test_touching_the_spikes_kills_and_resets_score(self):
+        reach = g.PLAYER_R + g.SPIKE
+        self.a.update(x=reach + 20.0)
+        out = self.walk(self.a, reach, 500.0, 5.0)
+        deaths = self.changes(out, "death")
+        self.assertEqual(len(deaths), 1)
+        self.assertEqual(deaths[0]["id"], self.a["id"])
+        self.assertEqual(deaths[0]["was"], 7)
+        self.assertTrue(self.a["dead"])
+        self.assertEqual(self.a["score"], 0)
+        self.assertEqual([m for m in sent(out, "move") if m["id"] == self.a["id"]], [],
+                         "a dead player's last move is replaced by the death change")
+
+    def test_close_to_the_spikes_is_safe(self):
+        reach = g.PLAYER_R + g.SPIKE
+        self.a.update(x=reach + 20.0)
+        self.walk(self.a, reach + 1, 500.0, 5.0)
+        self.assertFalse(self.a["dead"])
+
+    def test_dead_players_are_frozen_and_respawn_protected(self):
+        reach = g.PLAYER_R + g.SPIKE
+        self.a.update(x=reach + 10.0)
+        self.walk(self.a, reach, 500.0, 5.0)
+        epoch = self.a["epoch"]
+        self.walk(self.a, 600.0, 500.0, 5.5)  # ignored while dead
+        self.assertTrue(self.a["dead"])
+
+        # The respawn is a timed event: any message after 1.5 s brings Alice back.
+        out = Outbox()
+        self.game.handle(self.b["id"], json.dumps({"type": "ping"}), 5.0 + g.RESPAWN_DELAY + 0.01, out)
+        respawns = self.changes(out, "respawn")
+        self.assertEqual(len(respawns), 1)
+        self.assertFalse(self.a["dead"])
+        self.assertGreater(self.a["epoch"], epoch, "moves sent before the respawn are stale")
+        self.assertAlmostEqual(self.a["protectedUntil"], 5.0 + g.RESPAWN_DELAY + g.SPAWN_PROTECTION)
+        self.assertGreaterEqual(min(self.a["x"], self.a["y"]), g.SPAWN_MARGIN)
+
+        # Spawn protection: touching spikes right after respawning doesn't kill.
+        self.a.update(x=reach + 5.0, y=500.0)
+        self.walk(self.a, reach, 500.0, 6.6)
+        self.assertFalse(self.a["dead"])
+
+    def test_knocked_into_the_spikes_dies(self):
+        reach = g.PLAYER_R + g.SPIKE
+        self.a.update(x=reach + 2.0, y=500.0, vx=0.0, vy=0.0, t=5.0)   # resting next to the spikes
+        self.b.update(x=reach + 40.0, y=500.0, vx=-220.0, vy=0.0, t=5.0)
+        out = self.walk(self.b, reach + 30.0, 500.0, 5.0)  # Bob slams into Alice
+        self.assertTrue(self.a["dead"], "the server pushed Alice into the spikes")
+        self.assertFalse(self.b["dead"])
+        self.assertEqual([c["id"] for c in self.changes(out, "death")], [self.a["id"]])
+
+    def test_leaving_while_dead_cancels_nothing_bad(self):
+        reach = g.PLAYER_R + g.SPIKE
+        self.a.update(x=reach + 10.0)
+        self.walk(self.a, reach, 500.0, 5.0)
+        self.game.remove_player(self.a["id"], 5.5, Outbox())
+        self.game.advance(10.0, Outbox())  # respawn event fires for a player who left: no crash
+        self.assertNotIn(self.a["id"], self.game.players)
+
+    def test_restored_dead_player_respawns(self):
+        saved = dict(self.a, dead=True)
+        game = Game(now=100.0)
+        game.restore_player(saved)
+        game.advance(100.0, Outbox())
+        self.assertFalse(game.players[saved["id"]]["dead"])
+
+    def test_spawn_avoids_other_players(self):
+        game = Game(rng=random.Random(6))
+        players = [game.add_player("P", 0.0, Outbox()) for _ in range(16)]
+        for p in players:
+            others = [math.hypot(p["x"] - q["x"], p["y"] - q["y"]) for q in players if q is not p]
+            self.assertGreaterEqual(min(others), g.SPAWN_SPACING)
+
+
 class MovementTests(unittest.TestCase):
     """Slippery movement, anti-cheat and bouncing, with a fake clock."""
 
