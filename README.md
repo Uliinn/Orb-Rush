@@ -2,7 +2,7 @@
 
 A tiny real-time multiplayer browser game, built as an experiment to **try out Cloudflare Workers**: specifically, how far you can get with a serverless platform, a stateful game server written in **Python**, and nothing but the free plan.
 
-Players are coloured circles in a shared arena. Move around, grab the glowing orbs, and climb the live scoreboard. Anyone who opens the same room name joins the same game, on desktop or mobile.
+Players are coloured circles in a shared 4000 × 3000 arena; the camera follows your orb, with a minimap in the corner. Move around, grab the glowing orbs, and climb the live scoreboard. Anyone who opens the same room name joins the same game, on desktop or mobile.
 
 > This is a learning project, not a production game. It exists to explore the Cloudflare Workers platform.
 
@@ -62,10 +62,10 @@ A Durable Object alarm firing 20 times a second would use up the free plan's req
 | client → server | `move` | `x`, `y`, `vx`, `vy`, `epoch` |
 | client → server | `ping` | heartbeat, at least once per second while not moving |
 | server → client | `tick` | `t` (server time), `changes` (batched results of timed events) |
-| server → client | `welcome` | your `id`, world size, `physics` settings, all `players`, all `orbs` |
+| server → client | `welcome` | your `id`, `world` and `view` size, `physics` settings, all `players`, all `orbs` |
 | server → client | `join` / `leave` | the player / their `id` |
 | server → client | `move` | `id`, `x`, `y`, `vx`, `vy`, `epoch`, `bump` (sent back to you only when the server corrected you) |
-| server → client | `score` | `id`, new `score`, updated `orbs` |
+| server → client | `score` | `id`, new `score`, only the replaced `orbs` (`i`, `x`, `y`) |
 
 ## Project structure
 

@@ -28,10 +28,13 @@ import math
 import random
 import uuid
 
-WORLD = {"w": 800, "h": 600}
+WORLD = {"w": 4000, "h": 3000}  # the whole arena
+VIEW = {"w": 800, "h": 600}      # what one player sees; the camera follows their orb
 PLAYER_R = 16
 ORB_R = 8
-ORB_COUNT = 8
+# Same orb density as the original 800 x 600 arena with 8 orbs (so 200 here).
+ORB_COUNT = round(8 * (WORLD["w"] * WORLD["h"]) / (800 * 600))
+SPAWN_MARGIN = 100               # keep new players this far from the walls
 MAX_PLAYERS = 16
 
 # Slippery-ground movement. The browser simulates its own orb with these values.
@@ -183,12 +186,16 @@ class Game:
         self.rng = rng or random.Random()
         self.time = now
         self.players = {}       # id -> player dict
-        self.orbs = orbs if orbs else [self.make_orb() for _ in range(ORB_COUNT)]
+        self.orbs_dirty = False  # orbs changed and must be saved
+        if orbs and len(orbs) == ORB_COUNT:
+            self.orbs = orbs
+        else:  # first start, or saved by an older version with a different world size
+            self.orbs = [self.make_orb() for _ in range(ORB_COUNT)]
+            self.orbs_dirty = bool(orbs)
         self.events = EventQueue()
         self.handlers = {}      # event kind -> function(game, event, changes)
         self.entities = {}      # things that move on their own (enemies, ...): id -> dict with a Path
         self.dirty = set()      # player ids whose saved copy must be updated
-        self.orbs_dirty = False
 
     # ----- game clock -----
     def on(self, kind, handler):
@@ -224,8 +231,8 @@ class Game:
             "id": uuid.uuid4().hex[:8],
             "name": name,
             "color": f"hsl({self.rng.randint(0, 359)} 80% 60%)",
-            "x": float(self.rng.randint(PLAYER_R, WORLD["w"] - PLAYER_R)),
-            "y": float(self.rng.randint(PLAYER_R, WORLD["h"] - PLAYER_R)),
+            "x": float(self.rng.randint(SPAWN_MARGIN, WORLD["w"] - SPAWN_MARGIN)),
+            "y": float(self.rng.randint(SPAWN_MARGIN, WORLD["h"] - SPAWN_MARGIN)),
             "vx": 0.0,
             "vy": 0.0,
             "score": 0,
@@ -262,6 +269,7 @@ class Game:
             "now": round(self.time, 3),
             "heartbeat": HEARTBEAT,
             "world": WORLD,
+            "view": VIEW,
             "playerRadius": PLAYER_R,
             "orbRadius": ORB_R,
             "physics": PHYSICS,
@@ -309,7 +317,9 @@ class Game:
         for q in bumped:
             out.to_all({"type": "move", **state(q), "bump": True})
         if scored:
-            out.to_all({"type": "score", "id": p["id"], "score": p["score"], "orbs": self.orbs})
+            # Only the orbs that were replaced, not the whole list (200 orbs ~ 4 KB).
+            out.to_all({"type": "score", "id": p["id"], "score": p["score"],
+                        "orbs": [{"i": i, **self.orbs[i]} for i in scored]})
 
     # ----- game rules -----
     def apply_move(self, p, msg, now):
@@ -390,16 +400,19 @@ class Game:
         return bumped
 
     def collect_orbs(self, p):
-        """Orb pickup is decided by the server, so scores can't be faked."""
-        scored = False
+        """Orb pickup is decided by the server, so scores can't be faked.
+        Returns the indexes of the orbs that were eaten (and replaced)."""
+        reach = PLAYER_R + ORB_R
+        eaten = []
         for i, orb in enumerate(self.orbs):
-            if math.hypot(orb["x"] - p["x"], orb["y"] - p["y"]) < PLAYER_R + ORB_R:
+            dx, dy = orb["x"] - p["x"], orb["y"] - p["y"]
+            if abs(dx) < reach and abs(dy) < reach and dx * dx + dy * dy < reach * reach:
                 p["score"] += 1
                 self.orbs[i] = self.make_orb()
-                scored = True
-        if scored:
+                eaten.append(i)
+        if eaten:
             self.orbs_dirty = True
-        return scored
+        return eaten
 
     def make_orb(self):
         return {

@@ -12,16 +12,6 @@ Feature wishlist and progress tracker for Orb Rush.
 
 ## To do
 
-- [ ] **Bigger world with a following camera**
-  - Make the world bigger than the screen (currently 800 × 600, new size 4000 × 3000, which is 5× wider and 5× taller).
-  - Each player sees only a rectangle (viewport) of the world, about the size of today's arena.
-  - The camera follows your own orb, so it always stays in the centre of the screen.
-  - Keep the orb centred even near the edges, so the area past the spiky wall is visible (show it as a darker area).
-  - Mouse/touch hold-to-move must convert screen position to world position using the camera offset.
-  - Add more orbs so a bigger world doesn't feel empty (scale `ORB_COUNT` with the area).
-  - The grid background helps show that you're moving. Make sure it scrolls with the camera.
-  - Nice to have: a small minimap in a corner showing all players and the world edges.
-  - Server: update `WORLD` size and spawn positions. The server can keep sending every player's position (max 16 players, so it's cheap and stays on the free plan).
 - [ ] **Dying and respawning**
   - Players can die. When they do, their score resets to 0 and they respawn at a random safe spot.
   - **Cause of death: spiky walls.** The world edges are lined with spikes. Touching a wall kills you.
@@ -53,6 +43,15 @@ Feature wishlist and progress tracker for Orb Rush.
 _Nothing in progress._
 
 ## Done
+
+- [x] **Bigger world with a following camera** (2026-12-14, tested locally, not deployed yet)
+  - World 4000 × 3000; each player sees an 800 × 600 view (`WORLD` / `VIEW` in `src/game.py`, sent to browsers).
+  - Camera follows your orb and keeps it centred even at the walls; outside the world is drawn darker, with a visible edge line.
+  - Grid scrolls with the camera; only visible grid lines, orbs and players are drawn.
+  - Hold-to-move converts screen → world every frame, so holding still works while the camera moves.
+  - 200 orbs (same density as before). Score messages now send only the replaced orbs (~40 bytes instead of ~4 KB). Rooms with orbs saved by the old version get a fresh set.
+  - Players spawn at least 100 px from the walls.
+  - Minimap (bottom right): world edges, your view, faint orbs, players (you in white).
 
 - [x] **Player bouncing: fully elastic** (2026-12-14, tested locally, not deployed yet)
   - `RESTITUTION = 1.0`: no kinetic energy is lost. Tested: a top-speed orb hitting a resting one hands over all 220 px/s and stops dead; a glancing hit between two moving orbs keeps the total energy exactly.

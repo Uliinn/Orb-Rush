@@ -139,6 +139,43 @@ class GameClockTests(unittest.TestCase):
         self.assertEqual(self.game.entities, {})
 
 
+class WorldTests(unittest.TestCase):
+    def test_orb_density_scales_with_area(self):
+        self.assertEqual(g.ORB_COUNT, 200)  # 8 orbs per 800 x 600, world is 25x that area
+        self.assertEqual(len(Game().orbs), g.ORB_COUNT)
+
+    def test_orbs_saved_by_older_version_are_replaced(self):
+        old = [{"x": 10, "y": 10}] * 8
+        game = Game(orbs=old)
+        self.assertEqual(len(game.orbs), g.ORB_COUNT)
+        self.assertTrue(game.orbs_dirty, "new orbs must be saved")
+        self.assertFalse(Game(orbs=game.orbs).orbs_dirty)
+
+    def test_players_spawn_inside_world_away_from_walls(self):
+        game = Game(rng=random.Random(3))
+        for _ in range(50):
+            p = game.add_player("P", 0.0, Outbox())
+            self.assertTrue(g.SPAWN_MARGIN <= p["x"] <= g.WORLD["w"] - g.SPAWN_MARGIN)
+            self.assertTrue(g.SPAWN_MARGIN <= p["y"] <= g.WORLD["h"] - g.SPAWN_MARGIN)
+
+    def test_welcome_includes_view(self):
+        game = Game()
+        p = game.add_player("P", 0.0, Outbox())
+        self.assertEqual(game.welcome(p["id"])["view"], g.VIEW)
+
+    def test_score_message_only_sends_replaced_orbs(self):
+        game = Game(rng=random.Random(4))
+        p = game.add_player("P", 0.0, Outbox())
+        orb = game.orbs[17]
+        p.update(x=orb["x"] - 3.0, y=float(orb["y"]))
+        out = Outbox()
+        game.handle(p["id"], move(p, orb["x"], orb["y"]), 1.0, out)
+        scores = sent(out, "score")
+        self.assertEqual(len(scores), 1)
+        self.assertEqual([o["i"] for o in scores[0]["orbs"]], [17])
+        self.assertLess(len(json.dumps(scores[0])), 200)
+
+
 class MovementTests(unittest.TestCase):
     """Slippery movement, anti-cheat and bouncing, with a fake clock."""
 

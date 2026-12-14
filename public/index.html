@@ -112,6 +112,8 @@
     let meId = null;
     let myEpoch = 0;         // the server bumps this whenever it corrects us
     let world = { w: 800, h: 600 };
+    let view = { w: 800, h: 600 };  // size of the visible part of the world (from the server)
+    let cam = { x: 400, y: 300 };   // world point shown at the centre of the screen
     let playerR = 16, orbR = 8;
     // Movement physics. Overwritten by the server's values in the welcome message.
     let phys = { maxSpeed: 220, accel: 700, friction: 1.5, wallBounce: 0, stopSpeed: 8 };
@@ -173,8 +175,9 @@
           if (msg.heartbeat) heartbeat = msg.heartbeat;
           syncClock(msg.now, true);
           entities = new Map((msg.entities || []).map((e) => [e.id, e]));
-          canvas.width = world.w;
-          canvas.height = world.h;
+          if (msg.view) view = msg.view;
+          canvas.width = view.w;
+          canvas.height = view.h;
           players = new Map();
           msg.players.forEach(addPlayer);
           orbs = msg.orbs;
@@ -212,7 +215,7 @@
         case "score": {
           const p = players.get(msg.id);
           if (p) p.score = msg.score;
-          orbs = msg.orbs;
+          for (const o of msg.orbs) orbs[o.i] = { x: o.x, y: o.y }; // only the replaced orbs
           updateBoard();
           break;
         }
@@ -258,13 +261,18 @@
     addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
     addEventListener("blur", () => keys.clear());
 
-    let pointer = null; // target in world coordinates while held
-    function toWorld(e) {
+    // While held, the pointer is kept in SCREEN (canvas) coordinates and converted to a
+    // world position every frame, so holding still keeps working while the camera moves.
+    let pointer = null;
+    function toCanvas(e) {
       const r = canvas.getBoundingClientRect();
-      return { x: (e.clientX - r.left) * (world.w / r.width), y: (e.clientY - r.top) * (world.h / r.height) };
+      return { x: (e.clientX - r.left) * (view.w / r.width), y: (e.clientY - r.top) * (view.h / r.height) };
     }
-    canvas.addEventListener("pointerdown", (e) => { canvas.setPointerCapture(e.pointerId); pointer = toWorld(e); });
-    canvas.addEventListener("pointermove", (e) => { if (pointer) pointer = toWorld(e); });
+    function screenToWorld(s) {
+      return { x: s.x + cam.x - view.w / 2, y: s.y + cam.y - view.h / 2 };
+    }
+    canvas.addEventListener("pointerdown", (e) => { canvas.setPointerCapture(e.pointerId); pointer = toCanvas(e); });
+    canvas.addEventListener("pointermove", (e) => { if (pointer) pointer = toCanvas(e); });
     canvas.addEventListener("pointerup", () => (pointer = null));
     canvas.addEventListener("pointercancel", () => (pointer = null));
 
@@ -282,7 +290,8 @@
       if (pointer) {
         // Push toward the pointer, easing off as we get close so the orb
         // settles under your finger instead of circling around it.
-        const tx = pointer.x - me.x, ty = pointer.y - me.y, d = Math.hypot(tx, ty);
+        const target = screenToWorld(pointer);
+        const tx = target.x - me.x, ty = target.y - me.y, d = Math.hypot(tx, ty);
         const want = Math.min(phys.maxSpeed, d * 3);
         const wx = d > 1 ? (tx / d) * want : 0, wy = d > 1 ? (ty / d) * want : 0;
         const ex = wx - me.vx, ey = wy - me.vy, e = Math.hypot(ex, ey);
@@ -361,19 +370,48 @@
         }
       }
 
+      // The camera follows our own orb (where it's drawn), even right up to the walls.
+      if (me) { cam.x = me.rx; cam.y = me.ry; }
+      else { cam.x = world.w / 2; cam.y = world.h / 2; }
+
       draw(now);
       requestAnimationFrame(frame);
     }
     requestAnimationFrame(frame);
 
     function draw(now) {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      // Visible part of the world (with a margin so things at the edge don't pop in).
+      const left = cam.x - view.w / 2, top = cam.y - view.h / 2;
+      const right = left + view.w, bottom = top + view.h;
+      const visible = (x, y, m) => x > left - m && x < right + m && y > top - m && y < bottom + m;
 
-      // grid
-      ctx.strokeStyle = "rgba(255,255,255,0.04)";
+      // Outside the world is dark; the world itself is the normal panel colour.
+      ctx.fillStyle = "#07080f";
+      ctx.fillRect(0, 0, view.w, view.h);
+
+      ctx.save();
+      ctx.translate(Math.round(view.w / 2 - cam.x), Math.round(view.h / 2 - cam.y));
+
+      ctx.fillStyle = "#171b2e";
+      ctx.fillRect(0, 0, world.w, world.h);
+
+      // grid (scrolls with the camera; only the visible lines)
+      const GRID = 40;
+      const gx0 = Math.max(GRID, Math.ceil(left / GRID) * GRID), gx1 = Math.min(world.w - 1, right);
+      const gy0 = Math.max(GRID, Math.ceil(top / GRID) * GRID), gy1 = Math.min(world.h - 1, bottom);
+      const ya = Math.max(0, top), yb = Math.min(world.h, bottom);
+      const xa = Math.max(0, left), xb = Math.min(world.w, right);
+      ctx.strokeStyle = "rgba(255,255,255,0.05)";
       ctx.lineWidth = 1;
-      for (let x = 40; x < world.w; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, world.h); ctx.stroke(); }
-      for (let y = 40; y < world.h; y += 40) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(world.w, y); ctx.stroke(); }
+      ctx.beginPath();
+      for (let x = gx0; x <= gx1; x += GRID) { ctx.moveTo(x + 0.5, ya); ctx.lineTo(x + 0.5, yb); }
+      for (let y = gy0; y <= gy1; y += GRID) { ctx.moveTo(xa, y + 0.5); ctx.lineTo(xb, y + 0.5); }
+      ctx.stroke();
+
+      // world edge
+      ctx.strokeStyle = "rgba(255,255,255,0.35)";
+      ctx.lineWidth = 3;
+      ctx.strokeRect(0, 0, world.w, world.h);
 
       // orbs
       const pulse = 1 + Math.sin(now / 200) * 0.15;
@@ -381,6 +419,7 @@
       ctx.shadowBlur = 12;
       ctx.fillStyle = "#ffcc33";
       for (const o of orbs) {
+        if (!visible(o.x, o.y, 20)) continue;
         ctx.beginPath();
         ctx.arc(o.x, o.y, orbR * pulse, 0, Math.PI * 2);
         ctx.fill();
@@ -402,6 +441,7 @@
       ctx.textAlign = "center";
       ctx.font = "600 13px system-ui, sans-serif";
       for (const p of players.values()) {
+        if (!visible(p.rx, p.ry, 60)) continue;
         ctx.beginPath();
         ctx.arc(p.rx, p.ry, playerR, 0, Math.PI * 2);
         ctx.fillStyle = p.color;
@@ -413,6 +453,34 @@
         }
         ctx.fillStyle = "#e8eaf6";
         ctx.fillText(p.name, p.rx, p.ry - playerR - 6);
+      }
+
+      ctx.restore();
+      drawMinimap();
+    }
+
+    // Small overview in the bottom-right corner: world edges, your view, orbs and players.
+    function drawMinimap() {
+      const mw = 160, mh = Math.round(mw * world.h / world.w), pad = 10;
+      const mx = view.w - mw - pad, my = view.h - mh - pad, s = mw / world.w;
+      ctx.fillStyle = "rgba(7,8,15,0.75)";
+      ctx.fillRect(mx, my, mw, mh);
+      ctx.strokeStyle = "rgba(255,255,255,0.4)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(mx + 0.5, my + 0.5, mw - 1, mh - 1);
+
+      ctx.fillStyle = "rgba(255,204,51,0.35)";
+      for (const o of orbs) ctx.fillRect(mx + o.x * s - 0.5, my + o.y * s - 0.5, 1, 1);
+
+      // your view
+      ctx.strokeStyle = "rgba(255,255,255,0.5)";
+      ctx.strokeRect(mx + (cam.x - view.w / 2) * s, my + (cam.y - view.h / 2) * s, view.w * s, view.h * s);
+
+      for (const p of players.values()) {
+        ctx.beginPath();
+        ctx.arc(mx + p.rx * s, my + p.ry * s, p.id === meId ? 3 : 2.5, 0, Math.PI * 2);
+        ctx.fillStyle = p.id === meId ? "#fff" : p.color;
+        ctx.fill();
       }
     }
 
