@@ -37,20 +37,24 @@ Players are coloured circles in a shared arena. Move around, grab the glowing or
 1. The browser loads the page (served by Static Assets) and opens a WebSocket to `/ws?room=NAME&name=PLAYER`.
 2. The Worker turns the room name into a Durable Object ID (`idFromName`) and forwards the connection. Everyone asking for the same room name reaches **the same** instance.
 3. The `GameRoom` accepts the socket with the Hibernation API, gives the player an ID, colour and spawn point, and sends them the current room state.
-4. Clients move locally (instant feedback) and send their position about 20 times per second. The server:
-   - limits how far a player can move per update (a simple anti-teleport check) and keeps them inside the arena,
-   - decides orb pickups itself, so scores can't be faked by the client,
-   - broadcasts moves, joins, leaves and score changes to everyone in the room.
-5. Other players are smoothed between updates on each client.
+4. The ground is **slippery**: input applies a force, orbs keep their momentum and glide to a stop. Each browser simulates its own orb (instant response, even on laggy connections) using physics settings the server sends in the `welcome` message, and reports position + velocity about 20 times per second.
+5. The server **validates and arbitrates**:
+   - **Anti-cheat:** each player has a distance budget that refills at max speed (plus 15% slack) and can save up at most 0.5 s for lag, and a message rate limit (25/s, bursts of 40). Moves beyond the budget are clamped and the player is sent a correction.
+   - **Bouncing:** the server detects player-vs-player contact, separates the orbs and exchanges momentum along the hit direction (a fast orb pushes a slow one harder), then corrects both players.
+   - **Orb pickups** are decided by the server, so scores can't be faked.
+   - Every server correction bumps that player's **epoch**. Browsers echo their epoch with each move, so moves sent before a correction arrived are ignored and lag can't undo a bounce.
+6. Browsers show corrections as a quick glide rather than a snap, and project other players along their velocity between updates.
+
+This is event-driven: the Durable Object only runs when a message arrives, so there's no game-loop timer and idle rooms can hibernate.
 
 ### Message protocol (JSON over WebSocket)
 
 | Direction | Type | Payload |
 |---|---|---|
-| client → server | `move` | `x`, `y` |
-| server → client | `welcome` | your `id`, world size, all `players`, all `orbs` |
+| client → server | `move` | `x`, `y`, `vx`, `vy`, `epoch` |
+| server → client | `welcome` | your `id`, world size, `physics` settings, all `players`, all `orbs` |
 | server → client | `join` / `leave` | the player / their `id` |
-| server → client | `move` | `id`, `x`, `y` |
+| server → client | `move` | `id`, `x`, `y`, `vx`, `vy`, `epoch`, `bump` (sent back to you only when the server corrected you) |
 | server → client | `score` | `id`, new `score`, updated `orbs` |
 
 ## Project structure
@@ -87,7 +91,8 @@ Redeploying after a change is the same `npm run deploy`. It takes seconds and ke
 ### Controls
 
 - **Keyboard:** WASD or arrow keys
-- **Mouse / touch:** press and hold on the arena; your circle follows the pointer
+- **Mouse / touch:** press and hold on the arena; your circle is pushed toward the pointer
+- The ground is slippery: you keep gliding when you let go, and you can bump other players around
 
 ## Free plan notes
 
@@ -101,5 +106,5 @@ Everything here runs on the **Workers free plan**, with no payment method needed
 ## Limitations
 
 - No accounts or persistence of scores; scores reset when you reconnect.
-- Movement is client-predicted with light server validation. Good enough for a demo, not cheat-proof.
+- Movement is simulated by each browser and validated by the server (speed budget + rate limit). A cheater can't move faster than the speed limit, but could still steer perfectly within it.
 - Players are disconnected (and can rejoin) when a new version is deployed.

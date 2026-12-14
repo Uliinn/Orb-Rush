@@ -64,6 +64,7 @@
       border-radius: 10px;
       padding: 12px 16px;
       min-width: 200px;
+      max-width: 260px;
       align-self: flex-start;
     }
     aside h2 { font-size: 0.9rem; color: var(--muted); margin: 0 0 8px; font-weight: 500; }
@@ -72,7 +73,7 @@
     li.me { font-weight: 700; }
     .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
     #status { color: var(--muted); font-size: 0.85rem; margin-top: 12px; min-height: 1.2em; }
-    .hint { color: var(--muted); font-size: 0.8rem; margin-top: 10px; }
+    .hint { color: var(--muted); font-size: 0.8rem; margin-top: 10px; line-height: 1.4; }
   </style>
 </head>
 <body>
@@ -89,7 +90,10 @@
     <aside>
       <h2 id="roomLabel">Scoreboard</h2>
       <ol id="board"></ol>
-      <div class="hint">Move: WASD / arrow keys, or hold the mouse / finger on the arena.</div>
+      <div class="hint">
+        Move: WASD / arrow keys, or hold the mouse / finger on the arena.<br />
+        The ground is slippery: you keep gliding when you let go, and you can bump other players.
+      </div>
     </aside>
   </div>
 
@@ -100,16 +104,22 @@
     const canvas = $("canvas");
     const ctx = canvas.getContext("2d");
 
-    const SPEED = 220;        // pixels per second
-    const SEND_EVERY = 50;    // ms between position updates (20 per second)
+    const SEND_EVERY = 50;   // ms between position updates (20 per second)
+    const SMOOTHING = 12;    // how fast drawn positions catch up (higher = snappier)
+    const EXTRAPOLATE = 0.25; // s; max time other players are projected ahead along their velocity
 
     let ws = null;
     let meId = null;
+    let myEpoch = 0;         // the server bumps this whenever it corrects us
     let world = { w: 800, h: 600 };
     let playerR = 16, orbR = 8;
-    let players = new Map();  // id -> { id, name, color, x, y, score, rx, ry }
+    // Movement physics. Overwritten by the server's values in the welcome message.
+    let phys = { maxSpeed: 220, accel: 700, friction: 1.5, wallBounce: 0, stopSpeed: 8 };
+    let players = new Map(); // id -> { id, name, color, score, x, y, vx, vy, t, rx, ry, ox, oy }
     let orbs = [];
-    let lastSent = 0, lastSentX = 0, lastSentY = 0;
+    let rings = [];          // bump effects: { x, y, start }
+    let lastSent = 0;
+    let sent = { x: 0, y: 0, vx: 0, vy: 0 };
 
     // ---------- Joining ----------
     const params = new URLSearchParams(location.search);
@@ -141,23 +151,33 @@
       $("roomLabel").textContent = `Room “${room}”`;
     }
 
+    function addPlayer(p) {
+      players.set(p.id, {
+        ...p, vx: p.vx || 0, vy: p.vy || 0, t: performance.now(),
+        rx: p.x, ry: p.y, ox: 0, oy: 0,
+      });
+    }
+
     function handle(msg) {
       switch (msg.type) {
         case "welcome":
           meId = msg.you;
+          myEpoch = 0;
           world = msg.world;
           playerR = msg.playerRadius;
           orbR = msg.orbRadius;
+          if (msg.physics) phys = msg.physics;
           canvas.width = world.w;
           canvas.height = world.h;
-          players = new Map(msg.players.map((p) => [p.id, { ...p, rx: p.x, ry: p.y }]));
+          players = new Map();
+          msg.players.forEach(addPlayer);
           orbs = msg.orbs;
           $("join").style.display = "none";
           $("game").style.display = "flex";
           updateBoard();
           break;
         case "join":
-          players.set(msg.player.id, { ...msg.player, rx: msg.player.x, ry: msg.player.y });
+          addPlayer(msg.player);
           updateBoard();
           break;
         case "leave":
@@ -166,7 +186,21 @@
           break;
         case "move": {
           const p = players.get(msg.id);
-          if (p) { p.x = msg.x; p.y = msg.y; }
+          if (!p) break;
+          if (msg.id === meId) {
+            // A server correction (anti-cheat clamp or a bounce). Ignore stale ones.
+            if (msg.epoch == null || msg.epoch <= myEpoch) break;
+            myEpoch = msg.epoch;
+            // Keep drawing the orb where it was and let that offset fade out,
+            // so the correction looks like a quick glide instead of a snap.
+            p.ox += p.x - msg.x;
+            p.oy += p.y - msg.y;
+            p.x = msg.x; p.y = msg.y; p.vx = msg.vx; p.vy = msg.vy;
+          } else {
+            p.x = msg.x; p.y = msg.y; p.vx = msg.vx; p.vy = msg.vy;
+            p.t = performance.now();
+          }
+          if (msg.bump) rings.push({ x: msg.x, y: msg.y, start: performance.now() });
           break;
         }
         case "score": {
@@ -199,19 +233,55 @@
     canvas.addEventListener("pointerup", () => (pointer = null));
     canvas.addEventListener("pointercancel", () => (pointer = null));
 
-    function inputDirection(me) {
+    // The force (acceleration) the player is applying right now.
+    function inputForce(me, dt) {
       let dx = 0, dy = 0;
       if (keys.has("arrowleft") || keys.has("a")) dx -= 1;
       if (keys.has("arrowright") || keys.has("d")) dx += 1;
       if (keys.has("arrowup") || keys.has("w")) dy -= 1;
       if (keys.has("arrowdown") || keys.has("s")) dy += 1;
-      if (!dx && !dy && pointer) {
-        dx = pointer.x - me.x;
-        dy = pointer.y - me.y;
-        if (Math.hypot(dx, dy) < 4) return { dx: 0, dy: 0 };
+      if (dx || dy) {
+        const len = Math.hypot(dx, dy);
+        return { ax: (dx / len) * phys.accel, ay: (dy / len) * phys.accel, active: true };
       }
-      const len = Math.hypot(dx, dy);
-      return len ? { dx: dx / len, dy: dy / len } : { dx: 0, dy: 0 };
+      if (pointer) {
+        // Push toward the pointer, easing off as we get close so the orb
+        // settles under your finger instead of circling around it.
+        const tx = pointer.x - me.x, ty = pointer.y - me.y, d = Math.hypot(tx, ty);
+        const want = Math.min(phys.maxSpeed, d * 3);
+        const wx = d > 1 ? (tx / d) * want : 0, wy = d > 1 ? (ty / d) * want : 0;
+        const ex = wx - me.vx, ey = wy - me.vy, e = Math.hypot(ex, ey);
+        if (e < 1e-3) return { ax: 0, ay: 0, active: true };
+        const a = Math.min(phys.accel, e / dt);
+        return { ax: (ex / e) * a, ay: (ey / e) * a, active: true };
+      }
+      return { ax: 0, ay: 0, active: false };
+    }
+
+    // Slippery-ground physics for our own orb (the server validates the result).
+    function stepMe(me, dt) {
+      const f = inputForce(me, dt);
+      me.vx += f.ax * dt;
+      me.vy += f.ay * dt;
+      const drag = Math.exp(-phys.friction * dt);
+      me.vx *= drag;
+      me.vy *= drag;
+      const speed = Math.hypot(me.vx, me.vy);
+      if (speed > phys.maxSpeed) {
+        me.vx *= phys.maxSpeed / speed;
+        me.vy *= phys.maxSpeed / speed;
+      } else if (!f.active && speed < phys.stopSpeed) {
+        me.vx = 0;
+        me.vy = 0;
+      }
+      me.x += me.vx * dt;
+      me.y += me.vy * dt;
+
+      const r = playerR;
+      if (me.x < r) { me.x = r; me.vx = Math.abs(me.vx) * phys.wallBounce; }
+      if (me.x > world.w - r) { me.x = world.w - r; me.vx = -Math.abs(me.vx) * phys.wallBounce; }
+      if (me.y < r) { me.y = r; me.vy = Math.abs(me.vy) * phys.wallBounce; }
+      if (me.y > world.h - r) { me.y = world.h - r; me.vy = -Math.abs(me.vy) * phys.wallBounce; }
     }
 
     // ---------- Game loop ----------
@@ -219,24 +289,37 @@
     function frame(now) {
       const dt = Math.min(0.1, (now - lastFrame) / 1000);
       lastFrame = now;
+      const ease = 1 - Math.exp(-SMOOTHING * dt);
 
       const me = meId && players.get(meId);
       if (me) {
-        const { dx, dy } = inputDirection(me);
-        me.x = clamp(me.x + dx * SPEED * dt, playerR, world.w - playerR);
-        me.y = clamp(me.y + dy * SPEED * dt, playerR, world.h - playerR);
-
-        if (now - lastSent > SEND_EVERY && (me.x !== lastSentX || me.y !== lastSentY) && ws?.readyState === 1) {
-          ws.send(JSON.stringify({ type: "move", x: me.x, y: me.y }));
-          lastSent = now; lastSentX = me.x; lastSentY = me.y;
+        stepMe(me, dt);
+        const changed = me.x !== sent.x || me.y !== sent.y || me.vx !== sent.vx || me.vy !== sent.vy;
+        if (changed && now - lastSent >= SEND_EVERY && ws?.readyState === 1) {
+          sent = { x: me.x, y: me.y, vx: me.vx, vy: me.vy };
+          ws.send(JSON.stringify({
+            type: "move", epoch: myEpoch,
+            x: round1(me.x), y: round1(me.y), vx: round1(me.vx), vy: round1(me.vy),
+          }));
+          lastSent = now;
         }
       }
 
-      // Smooth other players toward their latest known position.
-      const k = Math.min(1, dt * 15);
       for (const p of players.values()) {
-        if (p.id === meId) { p.rx = p.x; p.ry = p.y; }
-        else { p.rx += (p.x - p.rx) * k; p.ry += (p.y - p.ry) * k; }
+        if (p.id === meId) {
+          // Our own orb: exact position plus a fading correction offset.
+          p.ox -= p.ox * ease;
+          p.oy -= p.oy * ease;
+          p.rx = p.x + p.ox;
+          p.ry = p.y + p.oy;
+        } else {
+          // Others: project their last update along their velocity, then smooth toward it.
+          const age = Math.min(EXTRAPOLATE, (now - p.t) / 1000);
+          const tx = clamp(p.x + p.vx * age, playerR, world.w - playerR);
+          const ty = clamp(p.y + p.vy * age, playerR, world.h - playerR);
+          p.rx += (tx - p.rx) * ease;
+          p.ry += (ty - p.ry) * ease;
+        }
       }
 
       draw(now);
@@ -265,6 +348,17 @@
       }
       ctx.shadowBlur = 0;
 
+      // bump rings
+      rings = rings.filter((r) => now - r.start < 300);
+      for (const r of rings) {
+        const k = (now - r.start) / 300;
+        ctx.beginPath();
+        ctx.arc(r.x, r.y, playerR + k * 18, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(255,255,255,${0.6 * (1 - k)})`;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+
       // players
       ctx.textAlign = "center";
       ctx.font = "600 13px system-ui, sans-serif";
@@ -286,8 +380,7 @@
     // ---------- UI helpers ----------
     function updateBoard() {
       const sorted = [...players.values()].sort((a, b) => b.score - a.score);
-      const board = $("board");
-      board.replaceChildren(...sorted.map((p) => {
+      $("board").replaceChildren(...sorted.map((p) => {
         const li = document.createElement("li");
         if (p.id === meId) li.className = "me";
         const dot = document.createElement("span");
@@ -300,6 +393,7 @@
 
     function setStatus(text) { $("status").textContent = text; }
     function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
+    function round1(v) { return Math.round(v * 10) / 10; }
   </script>
 </body>
 </html>
