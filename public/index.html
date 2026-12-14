@@ -92,7 +92,8 @@
       <ol id="board"></ol>
       <div class="hint">
         Move: WASD / arrow keys, or hold the mouse / finger on the arena.<br />
-        The ground is slippery: you keep gliding when you let go, and you can bump other players.<br />
+        The ground is icy: you keep gliding when you let go, and you can bump other players.<br />
+        Orbs make you heavier (dark ring): slower to turn and stop, but you hit harder.<br />
         Avoid the spiky walls and the red-edged triangles: hunters (dot) chase you, wanderers (X) roam.
       </div>
     </aside>
@@ -117,7 +118,9 @@
     let cam = { x: 400, y: 300 };   // world point shown at the centre of the screen
     let playerR = 16, orbR = 8;
     // Movement physics. Overwritten by the server's values in the welcome message.
-    let phys = { maxSpeed: 350, accel: 500, friction: 0.4, wallBounce: 0, stopSpeed: 4 }; // replaced by the server's values
+    let phys = { maxSpeed: 350, accel: 500, friction: 0.4, wallBounce: 0, stopSpeed: 4,
+                 massPerScore: 0.1, massMax: 3, overspeedDecay: 2 }; // replaced by the server's values
+    let boost = { speed: 0, at: 0 }; // speed the server gave us in a bounce (may exceed max)
     let players = new Map(); // id -> { id, name, color, score, x, y, vx, vy, t, rx, ry, ox, oy }
     let orbs = [];
     let rings = [];          // bump effects: { x, y, start }
@@ -212,6 +215,8 @@
             p.ox += p.x - msg.x;
             p.oy += p.y - msg.y;
             p.x = msg.x; p.y = msg.y; p.vx = msg.vx; p.vy = msg.vy;
+            // A bounce may send us faster than top speed: allow it, fading out.
+            boost = { speed: Math.hypot(msg.vx, msg.vy), at: performance.now() / 1000 };
           } else {
             p.x = msg.x; p.y = msg.y; p.vx = msg.vx; p.vy = msg.vy;
             p.t = performance.now();
@@ -377,8 +382,19 @@
     canvas.addEventListener("pointerup", () => (pointer = null));
     canvas.addEventListener("pointercancel", () => (pointer = null));
 
-    // The force (acceleration) the player is applying right now.
+    // Heavier with a higher score (same formula as the server's).
+    const massOf = (p) => Math.min(phys.massMax, 1 + p.score * phys.massPerScore);
+
+    // Top speed right now: normal, or more just after a bounce (fading out like on the server).
+    function speedCap() {
+      if (boost.speed <= phys.maxSpeed) return phys.maxSpeed;
+      const since = performance.now() / 1000 - boost.at;
+      return phys.maxSpeed + (boost.speed - phys.maxSpeed) * Math.exp(-phys.overspeedDecay * since);
+    }
+
+    // The force (acceleration) the player is applying right now, already divided by mass.
     function inputForce(me, dt) {
+      const accel = phys.accel / massOf(me);
       let dx = 0, dy = 0;
       if (keys.has("arrowleft") || keys.has("a")) dx -= 1;
       if (keys.has("arrowright") || keys.has("d")) dx += 1;
@@ -386,7 +402,7 @@
       if (keys.has("arrowdown") || keys.has("s")) dy += 1;
       if (dx || dy) {
         const len = Math.hypot(dx, dy);
-        return { ax: (dx / len) * phys.accel, ay: (dy / len) * phys.accel, active: true };
+        return { ax: (dx / len) * accel, ay: (dy / len) * accel, active: true };
       }
       if (pointer) {
         // Push toward the pointer, easing off as we get close so the orb
@@ -397,7 +413,7 @@
         const wx = d > 1 ? (tx / d) * want : 0, wy = d > 1 ? (ty / d) * want : 0;
         const ex = wx - me.vx, ey = wy - me.vy, e = Math.hypot(ex, ey);
         if (e < 1e-3) return { ax: 0, ay: 0, active: true };
-        const a = Math.min(phys.accel, e / dt);
+        const a = Math.min(accel, e / dt);
         return { ax: (ex / e) * a, ay: (ey / e) * a, active: true };
       }
       return { ax: 0, ay: 0, active: false };
@@ -408,13 +424,13 @@
       const f = inputForce(me, dt);
       me.vx += f.ax * dt;
       me.vy += f.ay * dt;
-      const drag = Math.exp(-phys.friction * dt);
+      const drag = Math.exp(-phys.friction / massOf(me) * dt); // heavy orbs glide further
       me.vx *= drag;
       me.vy *= drag;
-      const speed = Math.hypot(me.vx, me.vy);
-      if (speed > phys.maxSpeed) {
-        me.vx *= phys.maxSpeed / speed;
-        me.vy *= phys.maxSpeed / speed;
+      const speed = Math.hypot(me.vx, me.vy), cap = speedCap();
+      if (speed > cap) {
+        me.vx *= cap / speed;
+        me.vy *= cap / speed;
       } else if (!f.active && speed < phys.stopSpeed) {
         me.vx = 0;
         me.vy = 0;
@@ -556,6 +572,19 @@
         ctx.arc(p.rx, p.ry, playerR, 0, Math.PI * 2);
         ctx.fillStyle = p.color;
         ctx.fill();
+        // Weight: a dark inner ring that gets thicker as the orb gets heavier
+        // (drawn inside, so the hit area stays the same size).
+        const heavy = massOf(p) - 1;
+        if (heavy > 0) {
+          const w = 2 + heavy * 3;
+          ctx.beginPath();
+          ctx.arc(p.rx, p.ry, playerR - w / 2, 0, Math.PI * 2);
+          ctx.lineWidth = w;
+          ctx.strokeStyle = "rgba(0,0,0,0.45)";
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(p.rx, p.ry, playerR, 0, Math.PI * 2);
+        }
         if (p.id === meId) {
           ctx.lineWidth = 3;
           ctx.strokeStyle = "#fff";

@@ -62,6 +62,13 @@ PHYSICS = {
     "friction": 0.4,    # exponential drag per second; lower = more slippery (ice: half speed after ~1.7 s)
     "wallBounce": 0.0,  # fraction of speed kept when hitting an arena wall (0 = stop dead)
     "stopSpeed": 4,     # px/s; with no input, slower than this comes to a stop
+    # Score makes you heavier: mass = min(massMax, 1 + score * massPerScore). Input
+    # acceleration and drag are divided by mass, so heavy orbs are slow to speed up,
+    # turn and stop. Top speed stays the same.
+    "massPerScore": 0.1,
+    "massMax": 3.0,     # 4 needed ~410 px to brake from top speed: more than you can see ahead
+    # A bounce may push an orb past top speed; the extra speed fades at this rate (1/s).
+    "overspeedDecay": 2.0,
 }
 
 # Player-vs-player collisions (decided by the server).
@@ -333,6 +340,17 @@ class Game:
         }
 
     # ----- incoming messages -----
+    def top_speed(self, p, t):
+        """Fastest p may go at game time t: max speed, or more right after the server
+        bounced them faster (that extra fades out, exactly like in the browser)."""
+        top, boost = PHYSICS["maxSpeed"], p.get("boost", 0.0)
+        if boost <= top:
+            return top
+        since = t - p.get("boost_t", 0.0)
+        if since <= 0:
+            return boost
+        return top + (boost - top) * math.exp(-PHYSICS["overspeedDecay"] * since)
+
     def handle(self, player_id, message, now, out):
         p = self.players.get(player_id)
         if p is None:
@@ -340,9 +358,11 @@ class Game:
 
         # Anti-cheat: refill this player's message tokens and movement budget...
         elapsed = max(0.0, now - p["bt"])
-        p["bt"] = now
         p["tokens"] = min(MSG_BURST, p["tokens"] + elapsed * MSG_RATE)
-        p["budget"] = min(MAX_BUDGET, p["budget"] + elapsed * PHYSICS["maxSpeed"] * SPEED_SLACK)
+        top = self.top_speed(p, p["bt"])  # the start of the interval: the most generous
+        p["bt"] = now
+        p["budget"] = min(max(MAX_BUDGET, top * SPEED_SLACK * LAG_ALLOWANCE),
+                          p["budget"] + elapsed * top * SPEED_SLACK)
         self.dirty.add(player_id)
         # ...and drop messages above the rate limit.
         if p["tokens"] < 1:
@@ -566,7 +586,7 @@ class Game:
 
         vx, vy = msg["vx"], msg["vy"]
         speed = math.hypot(vx, vy)
-        top = PHYSICS["maxSpeed"] * SPEED_SLACK
+        top = self.top_speed(p, now) * SPEED_SLACK
         if speed > top:
             vx, vy = vx / speed * top, vy / speed * top
         p["vx"], p["vy"], p["t"] = vx, vy, now
@@ -599,12 +619,16 @@ class Game:
             else:
                 nx, ny = dx / dist, dy / dist
 
-            # 1) Push them apart so they never overlap. If q is against a wall, p moves more.
-            half = (min_dist - dist) / 2
-            q["x"] = clamp(qx + nx * half, PLAYER_R, WORLD["w"] - PLAYER_R)
-            q["y"] = clamp(qy + ny * half, PLAYER_R, WORLD["h"] - PLAYER_R)
-            p["x"] -= nx * half
-            p["y"] -= ny * half
+            mp, mq = mass(p), mass(q)
+
+            # 1) Push them apart so they never overlap; the heavier orb moves less.
+            #    If q is against a wall, p moves more.
+            overlap = min_dist - dist
+            q_share = overlap * mp / (mp + mq)
+            q["x"] = clamp(qx + nx * q_share, PLAYER_R, WORLD["w"] - PLAYER_R)
+            q["y"] = clamp(qy + ny * q_share, PLAYER_R, WORLD["h"] - PLAYER_R)
+            p["x"] -= nx * (overlap - q_share)
+            p["y"] -= ny * (overlap - q_share)
             gap = math.hypot(q["x"] - p["x"], q["y"] - p["y"])
             if gap < min_dist:
                 p["x"] -= nx * (min_dist - gap)
@@ -612,15 +636,17 @@ class Game:
             p["x"] = clamp(p["x"], PLAYER_R, WORLD["w"] - PLAYER_R)
             p["y"] = clamp(p["y"], PLAYER_R, WORLD["h"] - PLAYER_R)
 
-            # 2) Exchange momentum along the normal (equal masses). A fast orb hitting a
-            #    slow one hands over most of its speed, so it pushes harder.
+            # 2) Exchange momentum along the normal (elastic, unequal masses). A heavy
+            #    orb barely moves when a light one hits it, and sends a light one flying.
             closing = (p["vx"] - q["vx"]) * nx + (p["vy"] - q["vy"]) * ny
             if closing > 0:
-                impulse = (1 + RESTITUTION) / 2 * closing
-                p["vx"] -= impulse * nx
-                p["vy"] -= impulse * ny
-                q["vx"] += impulse * nx
-                q["vy"] += impulse * ny
+                impulse = (1 + RESTITUTION) * closing / (1 / mp + 1 / mq)
+                p["vx"] -= impulse / mp * nx
+                p["vy"] -= impulse / mp * ny
+                q["vx"] += impulse / mq * nx
+                q["vy"] += impulse / mq * ny
+                for o in (p, q):  # may now be faster than top speed: allow it briefly
+                    o["boost"], o["boost_t"] = math.hypot(o["vx"], o["vy"]), now
 
             q["t"] = now
             q["epoch"] += 1
@@ -659,7 +685,7 @@ def respawn_player(game, event, changes):
     if p is None or not p["dead"]:
         return  # left the room meanwhile
     x, y = game.safe_spot()
-    p.update(x=x, y=y, vx=0.0, vy=0.0, dead=False, t=event.at,
+    p.update(x=x, y=y, vx=0.0, vy=0.0, dead=False, t=event.at, boost=0.0,
              protectedUntil=event.at + SPAWN_PROTECTION, budget=MAX_BUDGET)
     p["epoch"] += 1  # anything their browser sent before this is now stale
     game.dirty.add(p["id"])
@@ -707,6 +733,11 @@ def enemy_arrived(game, event, changes):
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+def mass(p):
+    """Heavier with a higher score (the server's own score, so it can't be faked)."""
+    return min(PHYSICS["massMax"], 1 + p["score"] * PHYSICS["massPerScore"])
+
+
 def public(p):
     return {k: p[k] for k in PUBLIC_FIELDS}
 

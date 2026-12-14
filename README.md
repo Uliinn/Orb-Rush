@@ -2,7 +2,7 @@
 
 A tiny real-time multiplayer browser game, built as an experiment to **try out Cloudflare Workers**: specifically, how far you can get with a serverless platform, a stateful game server written in **Python**, and nothing but the free plan.
 
-Players are coloured circles in a shared 4000 × 3000 arena; the camera follows your orb, with a minimap in the corner. Slide around on icy ground, grab the glowing orbs, bump other players, and climb the live scoreboard. But the walls are lined with spikes, and evil triangles roam the arena (small hunters chase you, giant wanderers drift around): touch either and you explode, lose your score, and respawn. Anyone who opens the same room name joins the same game, on desktop or mobile.
+Players are coloured circles in a shared 4000 × 3000 arena; the camera follows your orb, with a minimap in the corner. Slide around on icy ground, grab the glowing orbs (each one makes you heavier), bump other players, and climb the live scoreboard. But the walls are lined with spikes, and evil triangles roam the arena (small hunters chase you, giant wanderers drift around): touch either and you explode, lose your score, and respawn. Anyone who opens the same room name joins the same game, on desktop or mobile.
 
 > This is a learning project, not a production game. It exists to explore the Cloudflare Workers platform.
 
@@ -40,7 +40,8 @@ Players are coloured circles in a shared 4000 × 3000 arena; the camera follows 
 4. The ground is **icy**: input applies a force, orbs keep their momentum and glide to a stop. Each browser simulates its own orb (instant response, even on laggy connections) using physics settings the server sends in the `welcome` message, and reports position + velocity about 20 times per second.
 5. The server **validates and arbitrates**:
    - **Anti-cheat:** each player has a distance budget that refills at max speed (plus 15% slack) and can save up at most 0.5 s for lag, and a message rate limit (25/s, bursts of 40). Moves beyond the budget are clamped and the player is sent a correction.
-   - **Bouncing:** the server detects player-vs-player contact, separates the orbs and exchanges momentum along the hit direction, fully elastically (a fast orb pushes a slow one harder, and no speed is lost), then corrects both players.
+   - **Bouncing:** the server detects player-vs-player contact, separates the orbs and exchanges momentum along the hit direction, fully elastically (no speed is lost), then corrects both players.
+   - **Weight:** your score makes you heavier (mass 1 + score/10, up to 3): slower to speed up, turn and stop, and bounces use the unequal-mass formula, so heavy orbs send light ones flying, even past top speed for a moment (the anti-cheat allows server-given speed, fading back to normal).
    - **Orb pickups** are decided by the server, so scores can't be faked.
    - **Deaths** too: touching the spiky walls (also when knocked into them) kills. The respawn 1.5 s later is a timed event in the game loop, at a safe spot, with 1 s of spawn protection.
    - **Enemies** are fully server-controlled: 2 + 1 per player (max 12), spawned far from players, each living 20–60 s. Giant wanderers (4× the size) glide between random spots; hunters chase the nearest player, re-aiming every 3 s (browsers steer them in between). Touching one kills.

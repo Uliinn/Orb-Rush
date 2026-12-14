@@ -12,24 +12,35 @@ Feature wishlist and progress tracker for Orb Rush.
 
 ## To do
 
-- [ ] **Score makes your orb heavier**
-  - Your orb's weight (mass) grows with your score, for example `mass = 1 + score / 10`, capped at about 4 so it never becomes unplayable.
-  - **Heavier means:**
-    - Harder to speed up and to turn: acceleration from input is divided by mass.
-    - Harder to slow down: drag is divided by mass, so heavy orbs glide further on the ice.
-    - Top speed stays the same; heavy orbs just take longer to reach it and to stop.
-  - **Bounces (elastic, see *Player bouncing: fully elastic*):** switch from the equal-mass formula to the unequal-mass elastic formula. A heavy orb barely moves when a light one hits it, and it sends the light orb flying, maybe into the spikes.
-    - Total momentum and energy are kept (fully elastic), as now.
-    - A light orb hit by a heavy one may briefly go faster than top speed. Allow that, and make sure the anti-cheat check and the browser's speed cap accept speeds set by the server after a bounce.
-  - The server calculates mass from the score it already tracks, so it can't be faked. The browser uses the same formula for its own orb.
-  - Dying resets the score to 0, so you become light again. This gives a nice risk-versus-reward balance.
-  - Show the weight somehow, for example a thicker outline or a slightly bigger orb as mass grows. If the orb gets bigger, its hit area grows too, so decide on purpose.
+_Nothing waiting._
 
 ## In progress
 
 _Nothing right now._
 
 ## Done
+
+- [x] **Score makes your orb heavier** (2026-12-14, tested locally)
+  - `mass = min(3, 1 + score / 10)`. The rule lives in `PHYSICS` (`massPerScore`, `massMax`), so the server and browser use the same formula; the server only uses its own score, so it can't be faked.
+  - **Cap 3 instead of 4, on purpose:** on ice, a mass-4 orb needs ~410 px to brake from top speed, more than the ~300 px you can see ahead, so it would slide into spikes it couldn't see. Mass 3 brakes in ~310 px. One number to change if you want 4.
+  - Browser: input acceleration and drag are divided by mass; top speed unchanged. Mass 3 takes ~2.3 s to reach top speed and coasts at half speed after ~5 s.
+  - Bounces: unequal-mass elastic formula (momentum and energy kept, tested). The push-apart is also split by mass, so a heavy orb barely moves. A mass-3 orb hitting a resting light one sends it off at 1.5× top speed.
+  - Faster than top speed after a bounce: the server remembers the speed it gave you, and both the anti-cheat (distance budget + velocity cap) and the browser's speed cap allow it, fading back to normal (`overspeedDecay` 2/s, same formula on both sides). Tested: a light orb gliding off at 525 px/s is never corrected.
+  - Look: a dark inner ring that thickens with mass. The orb (and its hit area) keeps its size, on purpose: bigger would make high scorers easier for enemies to hit (a double penalty) and change spike and orb reach.
+  - Tested: 5 new unit tests (51 total) and all integration tests on the real runtime (one run had a real weighted bounce: Bob 1.4 vs Alice 1.1, Alice flew off at 392 px/s, exactly as calculated).
+  - Limitation: the server checks speed, not acceleration, so a hacked browser could ignore its own weight when steering (bounces still use the server's mass).
+  - Original spec:
+    - Your orb's weight (mass) grows with your score, for example `mass = 1 + score / 10`, capped at about 4 so it never becomes unplayable.
+    - **Heavier means:**
+      - Harder to speed up and to turn: acceleration from input is divided by mass.
+      - Harder to slow down: drag is divided by mass, so heavy orbs glide further on the ice.
+      - Top speed stays the same; heavy orbs just take longer to reach it and to stop.
+    - **Bounces (elastic, see *Player bouncing: fully elastic*):** switch from the equal-mass formula to the unequal-mass elastic formula. A heavy orb barely moves when a light one hits it, and it sends the light orb flying, maybe into the spikes.
+      - Total momentum and energy are kept (fully elastic), as now.
+      - A light orb hit by a heavy one may briefly go faster than top speed. Allow that, and make sure the anti-cheat check and the browser's speed cap accept speeds set by the server after a bounce.
+    - The server calculates mass from the score it already tracks, so it can't be faked. The browser uses the same formula for its own orb.
+    - Dying resets the score to 0, so you become light again. This gives a nice risk-versus-reward balance.
+    - Show the weight somehow, for example a thicker outline or a slightly bigger orb as mass grows. If the orb gets bigger, its hit area grows too, so decide on purpose.
 
 - [x] **Giant Wanderers** (2026-12-14, tested locally, not deployed yet)
   - `ENEMY_R = {"hunter": 14, "wanderer": 56}`: each enemy stores its own radius `r`, used for hit checks (`first_contact()` and touching) and sent to browsers in the enemy state.

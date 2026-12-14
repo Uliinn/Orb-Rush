@@ -236,7 +236,7 @@ class DeathTests(unittest.TestCase):
 
     def test_knocked_into_the_spikes_dies(self):
         reach = g.PLAYER_R + g.SPIKE
-        self.a.update(x=reach + 2.0, y=500.0, vx=0.0, vy=0.0, t=5.0)   # resting next to the spikes
+        self.a.update(x=reach + 2.0, y=500.0, vx=0.0, vy=0.0, t=5.0, score=0)  # resting next to the spikes
         self.b.update(x=reach + 40.0, y=500.0, vx=-220.0, vy=0.0, t=5.0)
         out = self.walk(self.b, reach + 30.0, 500.0, 5.0)  # Bob slams into Alice
         self.assertTrue(self.a["dead"], "the server pushed Alice into the spikes")
@@ -495,6 +495,7 @@ class MovementTests(unittest.TestCase):
 
     def test_bounce(self):
         self.t = 5.0
+        self.game.orbs = []  # equal masses: nobody picks up an orb (score) on the way
         self.glide(self.b, self.a["x"], self.a["y"], until=lambda: self.b["epoch"] > 0)
         self.assertGreater(self.a["epoch"], 0, "both players are corrected")
         gap = math.hypot(self.a["x"] - self.b["x"], self.a["y"] - self.b["y"])
@@ -526,6 +527,61 @@ class MovementTests(unittest.TestCase):
         for junk in ["not json", "[]", json.dumps({"type": "move", "x": "NaN"}), json.dumps({"type": "?"})]:
             self.game.handle(self.a["id"], junk, 1.0, Outbox())
         self.assertEqual((self.a["x"], self.a["y"]), (200.0, 300.0))
+
+    # ----- score makes you heavier -----
+    def test_mass_grows_with_score_and_is_capped(self):
+        self.assertEqual(g.mass({"score": 0}), 1.0)
+        self.assertAlmostEqual(g.mass({"score": 10}), 2.0)
+        self.assertEqual(g.mass({"score": 500}), g.PHYSICS["massMax"])
+
+    def bounce_head_on(self, a_score, b_score):
+        """Bob (b_score) glides at top speed into a resting Alice (a_score)."""
+        self.game.orbs = []
+        self.a.update(score=a_score, x=2000.0)  # mid-arena: room to fly off
+        self.b.update(score=b_score, x=2400.0)
+        self.t = 5.0
+        self.glide(self.b, self.a["x"], self.a["y"], until=lambda: self.b["epoch"] > 0)
+        ma, mb = g.mass(self.a), g.mass(self.b)
+        return ma, mb
+
+    def assert_elastic(self, ma, mb):
+        top = g.PHYSICS["maxSpeed"]
+        momentum = ma * self.a["vx"] + mb * self.b["vx"]
+        energy = ma * self.a["vx"] ** 2 + mb * self.b["vx"] ** 2
+        self.assertAlmostEqual(momentum, -mb * top, delta=1e-6 * top * mb)
+        self.assertAlmostEqual(energy, mb * top ** 2, delta=1e-6 * energy)
+
+    def test_light_orb_barely_moves_a_heavy_one(self):
+        ma, mb = self.bounce_head_on(a_score=20, b_score=0)  # Alice weighs 3, Bob 1
+        top = g.PHYSICS["maxSpeed"]
+        self.assertAlmostEqual(-self.a["vx"], 2 * mb / (ma + mb) * top, delta=1, msg="heavy Alice only gets half")
+        self.assertGreater(self.b["vx"], 0.4 * top, "light Bob bounces back")
+        self.assert_elastic(ma, mb)
+
+    def test_heavy_orb_sends_a_light_one_flying_faster_than_top_speed(self):
+        ma, mb = self.bounce_head_on(a_score=0, b_score=20)  # Bob weighs 3, Alice 1
+        top = g.PHYSICS["maxSpeed"]
+        self.assertAlmostEqual(-self.a["vx"], 1.5 * top, delta=1, msg="light Alice flies off at 1.5x top speed")
+        self.assertLess(-self.b["vx"], 0.6 * top, "heavy Bob keeps going, slower")
+        self.assert_elastic(ma, mb)
+
+        # Her browser keeps that speed (fading back to normal); the server accepts it.
+        epoch = self.a["epoch"]
+        x, vx = self.a["x"], self.a["vx"]
+        for _ in range(20):  # 1 s of gliding at the speed the browser allows
+            self.t += 0.05
+            vx = -(top + (-vx - top) * math.exp(-g.PHYSICS["overspeedDecay"] * 0.05)) if -vx > top else vx
+            x += vx * 0.05
+            self.game.handle(self.a["id"], move(self.a, x, 300, vx, 0), self.t, Outbox())
+        self.assertEqual(self.a["epoch"], epoch, "no anti-cheat correction for server-given speed")
+        self.assertAlmostEqual(self.a["x"], x, delta=0.5)
+
+    def test_overspeed_fades_back_to_the_normal_limit(self):
+        top = g.PHYSICS["maxSpeed"]
+        self.a.update(boost=2 * top, boost_t=10.0)
+        self.assertEqual(self.game.top_speed(self.a, 10.0), 2 * top)
+        self.assertLess(self.game.top_speed(self.a, 12.0), top * 1.02)
+        self.assertEqual(self.game.top_speed(self.b, 10.0), top, "unbounced players: the normal limit")
 
 
 if __name__ == "__main__":
