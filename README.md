@@ -40,7 +40,7 @@ Players are coloured circles in a shared arena. Move around, grab the glowing or
 4. The ground is **slippery**: input applies a force, orbs keep their momentum and glide to a stop. Each browser simulates its own orb (instant response, even on laggy connections) using physics settings the server sends in the `welcome` message, and reports position + velocity about 20 times per second.
 5. The server **validates and arbitrates**:
    - **Anti-cheat:** each player has a distance budget that refills at max speed (plus 15% slack) and can save up at most 0.5 s for lag, and a message rate limit (25/s, bursts of 40). Moves beyond the budget are clamped and the player is sent a correction.
-   - **Bouncing:** the server detects player-vs-player contact, separates the orbs and exchanges momentum along the hit direction (a fast orb pushes a slow one harder), then corrects both players.
+   - **Bouncing:** the server detects player-vs-player contact, separates the orbs and exchanges momentum along the hit direction, fully elastically (a fast orb pushes a slow one harder, and no speed is lost), then corrects both players.
    - **Orb pickups** are decided by the server, so scores can't be faked.
    - Every server correction bumps that player's **epoch**. Browsers echo their epoch with each move, so moves sent before a correction arrived are ignored and lag can't undo a bounce.
 6. Browsers show corrections as a quick glide rather than a snap, and project other players along their velocity between updates.

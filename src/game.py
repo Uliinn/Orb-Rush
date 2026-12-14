@@ -44,7 +44,7 @@ PHYSICS = {
 }
 
 # Player-vs-player collisions (decided by the server).
-RESTITUTION = 0.9       # 1.0 = perfectly elastic bounce, 0 = no bounce
+RESTITUTION = 1.0       # 1.0 = fully elastic (no speed lost in a bounce), 0 = no bounce
 EXTRAPOLATE_MAX = 0.1   # s; how far ahead other players are projected when checking hits
 
 # Anti-cheat.

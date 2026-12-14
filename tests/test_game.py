@@ -203,8 +203,21 @@ class MovementTests(unittest.TestCase):
         self.assertGreater(self.a["epoch"], 0, "both players are corrected")
         gap = math.hypot(self.a["x"] - self.b["x"], self.a["y"] - self.b["y"])
         self.assertGreaterEqual(gap, 2 * g.PLAYER_R - 1e-6, "no overlap")
-        self.assertGreater(-self.a["vx"], 150, "resting Alice is knocked away (to the left)")
-        self.assertLess(abs(self.b["vx"]), 40, "Bob hands over his momentum")
+        self.assertGreater(-self.a["vx"], 215, "resting Alice is knocked away (to the left) at ~full speed")
+        self.assertLess(math.hypot(self.b["vx"], self.b["vy"]), 5, "Bob hands over all his momentum and stops")
+        # Fully elastic: no kinetic energy lost (Bob hit at top speed, Alice was resting).
+        energy = sum(p["vx"] ** 2 + p["vy"] ** 2 for p in (self.a, self.b))
+        self.assertAlmostEqual(energy, g.PHYSICS["maxSpeed"] ** 2, delta=1e-6 * energy)
+
+    def test_glancing_bounce_conserves_energy(self):
+        # Two moving orbs touching at an angle: total speed² is kept exactly.
+        self.t = 5.0
+        self.a.update(x=300.0, y=300.0, vx=0.0, vy=150.0, t=self.t)
+        self.b.update(x=325.0, y=310.0, vx=-200.0, vy=0.0, t=self.t)  # overlapping, moving in
+        before = 150.0 ** 2 + 200.0 ** 2
+        self.game.resolve_collisions(self.b, self.t)
+        after = sum(p["vx"] ** 2 + p["vy"] ** 2 for p in (self.a, self.b))
+        self.assertAlmostEqual(after, before, delta=1e-6 * before)
 
     def test_stale_move_is_ignored(self):
         self.t = 5.0

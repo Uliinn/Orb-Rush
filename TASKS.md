@@ -10,21 +10,8 @@ Feature wishlist and progress tracker for Orb Rush.
 
 ---
 
-> **⏸ Development paused (2026-12-14) until further notice.**
-> **Next up, in this order:**
-> 1. **Player bouncing: fully elastic** (small change, see To do)
-> 2. **Bigger world with a following camera**
-> 3. **Dying and respawning**
-> 4. **Enemy triangles (NPCs)**, built on the finished **Server game loop**
->
-> Nothing is half-done: every finished task is committed locally. Nothing is pushed to GitHub or deployed yet; the live game still runs the first version.
-
 ## To do
 
-- [ ] **Player bouncing: fully elastic**
-  - Bounces between players should be fully elastic: no speed is lost in a collision (restitution 1.0 instead of today's 0.9).
-  - Equal masses, so a head-on hit on a resting orb hands over 100% of the speed and the hitter stops dead.
-  - Change `RESTITUTION` in `src/game.py`, update the bounce test in `tests/test_game.py`.
 - [ ] **Bigger world with a following camera**
   - Make the world bigger than the screen (currently 800 × 600, new size 4000 × 3000, which is 5× wider and 5× taller).
   - Each player sees only a rectangle (viewport) of the world, about the size of today's arena.
@@ -63,9 +50,13 @@ Feature wishlist and progress tracker for Orb Rush.
 
 ## In progress
 
-_Nothing in progress (paused)._
+_Nothing in progress._
 
 ## Done
+
+- [x] **Player bouncing: fully elastic** (2026-12-14, tested locally, not deployed yet)
+  - `RESTITUTION = 1.0`: no kinetic energy is lost. Tested: a top-speed orb hitting a resting one hands over all 220 px/s and stops dead; a glancing hit between two moving orbs keeps the total energy exactly.
+  - Side effect: after a glancing hit an orb can briefly exceed max speed; the browser caps it again on the next frame.
 
 - [x] **Server game loop (event-driven, free-plan friendly)** (2026-12-14, tested locally, not deployed yet)
   - All game rules moved into `src/game.py` (plain Python, no Cloudflare imports); `src/entry.py` is now only the WebSocket/storage glue.
@@ -85,7 +76,7 @@ _Nothing in progress (paused)._
   - The server detects contact, pushes the orbs apart (never overlapping) and exchanges momentum along the hit direction (equal masses, restitution 0.9). Tested: a top-speed orb hitting a resting one hands over ~95% of its speed.
   - Both players get corrected by the server, plus a small ring effect. Corrections are shown as a quick glide, not a snap, which smooths over lag.
   - A per-player "epoch" counter means moves sent before a bounce arrived are ignored, so lag can't undo a bounce.
-  - **Follow-up requested:** make it fully elastic, see **Player bouncing: fully elastic** in To do.
+  - Since made fully elastic (see **Player bouncing: fully elastic**).
 - [x] **Stronger server movement check (anti-cheat)** (2026-12-14, tested locally, not deployed yet)
   - Distance budget per player: refills at max speed × 1.15 per second and can save up at most 0.5 s (~126 px) for lag. Replaces the old per-message `MAX_STEP`.
   - Rate limit: 25 messages/s, bursts up to 40; extras are dropped.
