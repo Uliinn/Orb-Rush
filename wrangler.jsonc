@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "orb-rush",
+  "main": "src/entry.py",
+  "compatibility_date": "2025-11-01",
+  "compatibility_flags": ["python_workers"],
+
+  // Static files (the game client) are served straight from ./public.
+  // Any request that doesn't match a file (e.g. /ws) falls through to the Worker.
+  "assets": { "directory": "./public" },
+
+  // One Durable Object instance per game room holds that room's state.
+  "durable_objects": {
+    "bindings": [{ "name": "GAME_ROOM", "class_name": "GameRoom" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GameRoom"] }]
+}

@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Wrangler local state (local Durable Object storage, caches, temp builds)
+.wrangler/
+
+# Secrets and local environment variables - never commit these
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+
+# Logs
+*.log
+npm-debug.log*
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Editor / OS / tool files
+.vscode/
+.idea/
+.claude/
+.github/modernize/
+.DS_Store
+Thumbs.db

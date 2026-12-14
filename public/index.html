@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Orb Rush</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1220;
+      --panel: #171b2e;
+      --text: #e8eaf6;
+      --muted: #8a90b0;
+      --accent: #ffcc33;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 16px;
+    }
+    h1 { margin: 8px 0 16px; font-size: 1.6rem; letter-spacing: 0.02em; }
+    h1 span { color: var(--accent); }
+    form {
+      background: var(--panel);
+      padding: 20px;
+      border-radius: 12px;
+      display: grid;
+      gap: 12px;
+      width: min(320px, 100%);
+    }
+    label { display: grid; gap: 4px; font-size: 0.85rem; color: var(--muted); }
+    input, button {
+      font: inherit;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid #2c3352;
+      background: var(--bg);
+      color: var(--text);
+    }
+    button {
+      background: var(--accent);
+      color: #1a1a1a;
+      border: none;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    #game { display: none; gap: 16px; flex-wrap: wrap; justify-content: center; width: 100%; }
+    canvas {
+      background: var(--panel);
+      border-radius: 10px;
+      width: min(800px, 100%);
+      height: auto;
+      touch-action: none;
+    }
+    aside {
+      background: var(--panel);
+      border-radius: 10px;
+      padding: 12px 16px;
+      min-width: 200px;
+      align-self: flex-start;
+    }
+    aside h2 { font-size: 0.9rem; color: var(--muted); margin: 0 0 8px; font-weight: 500; }
+    ol { margin: 0; padding-left: 20px; }
+    li { padding: 2px 0; }
+    li.me { font-weight: 700; }
+    .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+    #status { color: var(--muted); font-size: 0.85rem; margin-top: 12px; min-height: 1.2em; }
+    .hint { color: var(--muted); font-size: 0.8rem; margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <h1>Orb <span>Rush</span></h1>
+
+  <form id="join">
+    <label>Your name <input id="name" maxlength="16" placeholder="Player" autocomplete="off" /></label>
+    <label>Room <input id="room" maxlength="32" placeholder="lobby" autocomplete="off" /></label>
+    <button type="submit">Play</button>
+  </form>
+
+  <div id="game">
+    <canvas id="canvas" width="800" height="600"></canvas>
+    <aside>
+      <h2 id="roomLabel">Scoreboard</h2>
+      <ol id="board"></ol>
+      <div class="hint">Move: WASD / arrow keys, or hold the mouse / finger on the arena.</div>
+    </aside>
+  </div>
+
+  <div id="status"></div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const canvas = $("canvas");
+    const ctx = canvas.getContext("2d");
+
+    const SPEED = 220;        // pixels per second
+    const SEND_EVERY = 50;    // ms between position updates (20 per second)
+
+    let ws = null;
+    let meId = null;
+    let world = { w: 800, h: 600 };
+    let playerR = 16, orbR = 8;
+    let players = new Map();  // id -> { id, name, color, x, y, score, rx, ry }
+    let orbs = [];
+    let lastSent = 0, lastSentX = 0, lastSentY = 0;
+
+    // ---------- Joining ----------
+    const params = new URLSearchParams(location.search);
+    $("room").value = params.get("room") || "";
+    try { $("name").value = localStorage.getItem("orbRushName") || ""; } catch {}
+
+    $("join").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const name = $("name").value.trim() || "Player";
+      const room = $("room").value.trim() || "lobby";
+      try { localStorage.setItem("orbRushName", name); } catch {}
+      history.replaceState(null, "", "?room=" + encodeURIComponent(room));
+      connect(name, room);
+    });
+
+    function connect(name, room) {
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      const url = `${proto}://${location.host}/ws?room=${encodeURIComponent(room)}&name=${encodeURIComponent(name)}`;
+      setStatus("Connecting…");
+      ws = new WebSocket(url);
+      ws.onmessage = (e) => handle(JSON.parse(e.data));
+      ws.onopen = () => setStatus("");
+      ws.onclose = () => {
+        meId = null;
+        $("game").style.display = "none";
+        $("join").style.display = "grid";
+        setStatus("Disconnected. Press Play to rejoin.");
+      };
+      $("roomLabel").textContent = `Room “${room}”`;
+    }
+
+    function handle(msg) {
+      switch (msg.type) {
+        case "welcome":
+          meId = msg.you;
+          world = msg.world;
+          playerR = msg.playerRadius;
+          orbR = msg.orbRadius;
+          canvas.width = world.w;
+          canvas.height = world.h;
+          players = new Map(msg.players.map((p) => [p.id, { ...p, rx: p.x, ry: p.y }]));
+          orbs = msg.orbs;
+          $("join").style.display = "none";
+          $("game").style.display = "flex";
+          updateBoard();
+          break;
+        case "join":
+          players.set(msg.player.id, { ...msg.player, rx: msg.player.x, ry: msg.player.y });
+          updateBoard();
+          break;
+        case "leave":
+          players.delete(msg.id);
+          updateBoard();
+          break;
+        case "move": {
+          const p = players.get(msg.id);
+          if (p) { p.x = msg.x; p.y = msg.y; }
+          break;
+        }
+        case "score": {
+          const p = players.get(msg.id);
+          if (p) p.score = msg.score;
+          orbs = msg.orbs;
+          updateBoard();
+          break;
+        }
+      }
+    }
+
+    // ---------- Input ----------
+    const keys = new Set();
+    addEventListener("keydown", (e) => {
+      if (e.target.tagName === "INPUT") return;
+      keys.add(e.key.toLowerCase());
+      if (e.key.startsWith("Arrow")) e.preventDefault();
+    });
+    addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+    addEventListener("blur", () => keys.clear());
+
+    let pointer = null; // target in world coordinates while held
+    function toWorld(e) {
+      const r = canvas.getBoundingClientRect();
+      return { x: (e.clientX - r.left) * (world.w / r.width), y: (e.clientY - r.top) * (world.h / r.height) };
+    }
+    canvas.addEventListener("pointerdown", (e) => { canvas.setPointerCapture(e.pointerId); pointer = toWorld(e); });
+    canvas.addEventListener("pointermove", (e) => { if (pointer) pointer = toWorld(e); });
+    canvas.addEventListener("pointerup", () => (pointer = null));
+    canvas.addEventListener("pointercancel", () => (pointer = null));
+
+    function inputDirection(me) {
+      let dx = 0, dy = 0;
+      if (keys.has("arrowleft") || keys.has("a")) dx -= 1;
+      if (keys.has("arrowright") || keys.has("d")) dx += 1;
+      if (keys.has("arrowup") || keys.has("w")) dy -= 1;
+      if (keys.has("arrowdown") || keys.has("s")) dy += 1;
+      if (!dx && !dy && pointer) {
+        dx = pointer.x - me.x;
+        dy = pointer.y - me.y;
+        if (Math.hypot(dx, dy) < 4) return { dx: 0, dy: 0 };
+      }
+      const len = Math.hypot(dx, dy);
+      return len ? { dx: dx / len, dy: dy / len } : { dx: 0, dy: 0 };
+    }
+
+    // ---------- Game loop ----------
+    let lastFrame = performance.now();
+    function frame(now) {
+      const dt = Math.min(0.1, (now - lastFrame) / 1000);
+      lastFrame = now;
+
+      const me = meId && players.get(meId);
+      if (me) {
+        const { dx, dy } = inputDirection(me);
+        me.x = clamp(me.x + dx * SPEED * dt, playerR, world.w - playerR);
+        me.y = clamp(me.y + dy * SPEED * dt, playerR, world.h - playerR);
+
+        if (now - lastSent > SEND_EVERY && (me.x !== lastSentX || me.y !== lastSentY) && ws?.readyState === 1) {
+          ws.send(JSON.stringify({ type: "move", x: me.x, y: me.y }));
+          lastSent = now; lastSentX = me.x; lastSentY = me.y;
+        }
+      }
+
+      // Smooth other players toward their latest known position.
+      const k = Math.min(1, dt * 15);
+      for (const p of players.values()) {
+        if (p.id === meId) { p.rx = p.x; p.ry = p.y; }
+        else { p.rx += (p.x - p.rx) * k; p.ry += (p.y - p.ry) * k; }
+      }
+
+      draw(now);
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+
+    function draw(now) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // grid
+      ctx.strokeStyle = "rgba(255,255,255,0.04)";
+      ctx.lineWidth = 1;
+      for (let x = 40; x < world.w; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, world.h); ctx.stroke(); }
+      for (let y = 40; y < world.h; y += 40) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(world.w, y); ctx.stroke(); }
+
+      // orbs
+      const pulse = 1 + Math.sin(now / 200) * 0.15;
+      ctx.shadowColor = "#ffcc33";
+      ctx.shadowBlur = 12;
+      ctx.fillStyle = "#ffcc33";
+      for (const o of orbs) {
+        ctx.beginPath();
+        ctx.arc(o.x, o.y, orbR * pulse, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.shadowBlur = 0;
+
+      // players
+      ctx.textAlign = "center";
+      ctx.font = "600 13px system-ui, sans-serif";
+      for (const p of players.values()) {
+        ctx.beginPath();
+        ctx.arc(p.rx, p.ry, playerR, 0, Math.PI * 2);
+        ctx.fillStyle = p.color;
+        ctx.fill();
+        if (p.id === meId) {
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = "#fff";
+          ctx.stroke();
+        }
+        ctx.fillStyle = "#e8eaf6";
+        ctx.fillText(p.name, p.rx, p.ry - playerR - 6);
+      }
+    }
+
+    // ---------- UI helpers ----------
+    function updateBoard() {
+      const sorted = [...players.values()].sort((a, b) => b.score - a.score);
+      const board = $("board");
+      board.replaceChildren(...sorted.map((p) => {
+        const li = document.createElement("li");
+        if (p.id === meId) li.className = "me";
+        const dot = document.createElement("span");
+        dot.className = "dot";
+        dot.style.background = p.color;
+        li.append(dot, `${p.name} — ${p.score}`);
+        return li;
+      }));
+    }
+
+    function setStatus(text) { $("status").textContent = text; }
+    function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
+  </script>
+</body>
+</html>

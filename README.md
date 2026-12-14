@@ -1,0 +1,105 @@
+# Orb Rush
+
+A tiny real-time multiplayer browser game, built as an experiment to **try out Cloudflare Workers**: specifically, how far you can get with a serverless platform, a stateful game server written in **Python**, and nothing but the free plan.
+
+Players are coloured circles in a shared arena. Move around, grab the glowing orbs, and climb the live scoreboard. Anyone who opens the same room name joins the same game, on desktop or mobile.
+
+> This is a learning project, not a production game. It exists to explore the Cloudflare Workers platform.
+
+## What Cloudflare features this uses
+
+| Feature | What it does here |
+|---|---|
+| **[Cloudflare Workers](https://developers.cloudflare.com/workers/)** | Serverless entry point. Receives every request and routes players to the right game room. |
+| **[Python Workers](https://developers.cloudflare.com/workers/languages/python/)** | The whole server is written in Python ([`src/entry.py`](src/entry.py)), running on Pyodide inside the Workers runtime. Enabled with the `python_workers` compatibility flag. |
+| **[Durable Objects](https://developers.cloudflare.com/durable-objects/)** | The core of the multiplayer. Each game room is one `GameRoom` Durable Object: a single, stateful instance that every player in that room connects to, so there is exactly one source of truth per room. |
+| **[SQLite-backed Durable Objects](https://developers.cloudflare.com/durable-objects/best-practices/access-durable-objects-storage/)** | The storage backend for the Durable Objects (`new_sqlite_classes` in the config), which is the kind available on the Workers free plan. Used to persist the orb positions. |
+| **[WebSocket Hibernation API](https://developers.cloudflare.com/durable-objects/best-practices/websockets/)** | Players connect over WebSockets. With hibernation, an idle room is evicted from memory while the sockets stay open, so it costs (almost) nothing. Each player's state is stored on their socket (`serializeAttachment`), so it survives hibernation. |
+| **[Static Assets](https://developers.cloudflare.com/workers/static-assets/)** | Serves the game client ([`public/index.html`](public/index.html)) from the same Worker, so there's no separate hosting. |
+| **[Wrangler](https://developers.cloudflare.com/workers/wrangler/)** | Cloudflare's CLI, used for local development (`wrangler dev`) and deployment (`wrangler deploy`). |
+
+## How it works
+
+```
+ Browser (player)                   Cloudflare
+┌──────────────────┐   HTTPS   ┌──────────────────────────────┐
+│ public/index.html│ ────────▶ │ Static Assets  (the page)    │
+│  canvas + input  │           └──────────────────────────────┘
+│                  │ WebSocket ┌──────────────────────────────┐      ┌───────────────────────────┐
+│                  │ ────────▶ │ Worker: Default (Python)     │ ───▶ │ Durable Object: GameRoom  │
+└──────────────────┘  /ws?room │  routes /ws?room=NAME to     │      │  one instance per room    │
+                               │  that room's Durable Object  │      │  - players (on sockets)   │
+                               └──────────────────────────────┘      │  - orbs (SQLite storage)  │
+                                                                     │  - broadcasts updates     │
+                                                                     └───────────────────────────┘
+```
+
+1. The browser loads the page (served by Static Assets) and opens a WebSocket to `/ws?room=NAME&name=PLAYER`.
+2. The Worker turns the room name into a Durable Object ID (`idFromName`) and forwards the connection. Everyone asking for the same room name reaches **the same** instance.
+3. The `GameRoom` accepts the socket with the Hibernation API, gives the player an ID, colour and spawn point, and sends them the current room state.
+4. Clients move locally (instant feedback) and send their position about 20 times per second. The server:
+   - limits how far a player can move per update (a simple anti-teleport check) and keeps them inside the arena,
+   - decides orb pickups itself, so scores can't be faked by the client,
+   - broadcasts moves, joins, leaves and score changes to everyone in the room.
+5. Other players are smoothed between updates on each client.
+
+### Message protocol (JSON over WebSocket)
+
+| Direction | Type | Payload |
+|---|---|---|
+| client → server | `move` | `x`, `y` |
+| server → client | `welcome` | your `id`, world size, all `players`, all `orbs` |
+| server → client | `join` / `leave` | the player / their `id` |
+| server → client | `move` | `id`, `x`, `y` |
+| server → client | `score` | `id`, new `score`, updated `orbs` |
+
+## Project structure
+
+```
+src/entry.py      Python Worker + GameRoom Durable Object (the game server)
+public/index.html Game client: canvas rendering, input, networking (plain JS; browsers need it)
+wrangler.jsonc    Worker config: Python flag, static assets, Durable Object binding + migration
+package.json      Wrangler as a dev dependency + npm scripts
+```
+
+The server logic is Python. The only JavaScript is the browser client, because that's what browsers run.
+
+## Running it yourself
+
+Requirements: [Node.js](https://nodejs.org/) (for Wrangler) and a free [Cloudflare account](https://dash.cloudflare.com/sign-up) for deploying. Python does **not** need to be installed locally; the Workers runtime brings its own.
+
+```bash
+npm install          # installs Wrangler
+npm run dev          # runs the game locally at http://localhost:8787
+```
+
+Open it in two browser tabs with the same room name to see the multiplayer working. The first request after starting can be slow while the Python runtime boots.
+
+To deploy to your own Cloudflare account:
+
+```bash
+npx wrangler login   # one-time: connect Wrangler to your Cloudflare account
+npm run deploy       # uploads the Worker; prints your https://orb-rush.<subdomain>.workers.dev URL
+```
+
+Redeploying after a change is the same `npm run deploy`. It takes seconds and keeps the same URL.
+
+### Controls
+
+- **Keyboard:** WASD or arrow keys
+- **Mouse / touch:** press and hold on the arena; your circle follows the pointer
+
+## Free plan notes
+
+Everything here runs on the **Workers free plan**, with no payment method needed. If a daily free limit is hit, requests simply fail until the limit resets; nothing is charged. A few choices keep usage low:
+
+- SQLite-backed Durable Objects (the type available on the free plan)
+- WebSocket Hibernation, so idle rooms don't accumulate active time
+- Client position updates throttled to ~20/s, and only sent while moving
+- Max 16 players per room
+
+## Limitations
+
+- No accounts or persistence of scores; scores reset when you reconnect.
+- Movement is client-predicted with light server validation. Good enough for a demo, not cheat-proof.
+- Players are disconnected (and can rejoin) when a new version is deployed.
