@@ -10,28 +10,21 @@ Feature wishlist and progress tracker for Orb Rush.
 
 ---
 
+> **⏸ Development paused (2026-12-14) until further notice.**
+> **Next up, in this order:**
+> 1. **Player bouncing: fully elastic** (small change, see To do)
+> 2. **Bigger world with a following camera**
+> 3. **Dying and respawning**
+> 4. **Enemy triangles (NPCs)**, built on the finished **Server game loop**
+>
+> Nothing is half-done: every finished task is committed locally. Nothing is pushed to GitHub or deployed yet; the live game still runs the first version.
+
 ## To do
 
-- [ ] **Server game loop (event-driven, free-plan friendly)**
-  - Goal: a solid core that runs all timed game events (enemy movement, spawns, lifetimes, respawns) without a fixed-rate timer that would use up the free plan's request limit. Build this before **Dying and respawning** and **Enemy triangles**.
-  - **Game clock:** the server keeps one room clock. Everything happens at a game time, not "every tick".
-  - **Movement as paths:** anything that moves on its own (triangles, later maybe orbs) is stored as a path: start point, start time, direction or target, and speed. Its position at any moment is worked out from the elapsed time, so nothing has to be stepped frame by frame.
-  - **Event queue:** a list of upcoming events sorted by time, for example:
-    - Hunter picks a new target (every 3 s)
-    - Wanderer reaches its spot and picks a new one
-    - Enemy lifetime ends (despawn)
-    - Spawn the next enemy
-    - Player respawns after death; spawn protection ends
-  - **Catch-up step (`advance(now)`):** handles every event that is due, in time order, updates positions, and checks collisions (triangle hits player, player hits spiky wall). It runs on every incoming player message.
-  - **Wake-ups without a timer:**
-    - Moving players already send about 20 messages per second, which drives the loop.
-    - Players standing still send a tiny heartbeat about once per second, so the game keeps running when everyone is still. This is very cheap: 20 messages count as 1 request.
-    - No fixed-rate alarm loop. When the room is empty, the game pauses (or the enemies are cleared) and the server can sleep.
-  - **Sending updates:** send only what changed (new path, spawn, despawn, death), batched into one message per `advance`, not every enemy's position every frame. Browsers animate the paths themselves and accept corrections from the server.
-  - **Hunters** follow a moving player, so their path is "chase player X at speed V". Browsers steer them towards that player locally, and the server sends a correction whenever it retargets.
-  - **Testing:** `advance()` takes the time as an input, so it can be tested with a fake clock (for example: spawn an enemy, jump 61 s ahead, check that it despawned).
-  - **Budget check:** about 3,600 requests per hour per moving player, and much less when standing still. The free limit is 100,000 per day. After deploying, check usage in the Cloudflare dashboard.
-
+- [ ] **Player bouncing: fully elastic**
+  - Bounces between players should be fully elastic: no speed is lost in a collision (restitution 1.0 instead of today's 0.9).
+  - Equal masses, so a head-on hit on a resting orb hands over 100% of the speed and the hitter stops dead.
+  - Change `RESTITUTION` in `src/game.py`, update the bounce test in `tests/test_game.py`.
 - [ ] **Bigger world with a following camera**
   - Make the world bigger than the screen (currently 800 × 600, new size 4000 × 3000, which is 5× wider and 5× taller).
   - Each player sees only a rectangle (viewport) of the world, about the size of today's arena.
@@ -65,23 +58,34 @@ Feature wishlist and progress tracker for Orb Rush.
   - **Max count:** at most 12 triangles at once, about half of each type. Scale down when few players are online (for example 2 + 1 per player, up to 12).
   - The server controls the triangles (position, target, lifetime) so every player sees the same enemies. Clients only draw them and smooth their movement between updates.
   - Built on **Server game loop**: triangles are paths plus events (retarget, new spot, despawn, spawn), not stepped by a timer.
+  - Hunters follow a moving player, so their path is "chase player X at speed V". Browsers steer them towards that player locally, and the server sends a correction whenever it retargets. (Moved here from **Server game loop**.)
+  - Use `first_contact()` in `src/game.py` for triangle-hits-player checks, so nothing can pass through a player between checks.
 
 ## In progress
 
-_Nothing in progress._
+_Nothing in progress (paused)._
 
 ## Done
 
+- [x] **Server game loop (event-driven, free-plan friendly)** (2026-12-14, tested locally, not deployed yet)
+  - All game rules moved into `src/game.py` (plain Python, no Cloudflare imports); `src/entry.py` is now only the WebSocket/storage glue.
+  - Game clock, straight-line `Path`s, an `EventQueue`, and `advance(now)`, which runs every due event in time order (each at its own game time) and batches all changes into one `tick` message. Runs on every accepted message.
+  - Browsers that aren't moving send a `ping` heartbeat once per second, so the clock keeps running without any timer or alarm. When the room empties, everything on the clock is cleared.
+  - `first_contact()` calculates exactly when two moving circles first touch, so fast things can't skip through players between checks (ready for enemies and walls).
+  - Browser: syncs to the server clock, sends the heartbeat, handles `tick` batches, and can evaluate paths (`pathAt`).
+  - 21 unit tests with a fake clock in `tests/test_game.py` (`python -m unittest discover -s tests`), plus the integration tests against the real runtime.
+  - Budget: a room stays awake while players are connected (the free plan covers roughly 28 room-hours of active time per day). Check usage in the Cloudflare dashboard after deploying.
 - [x] **Slippery ground (momentum movement)** (2026-12-14, tested locally, not deployed yet)
   - Input applies a force; velocity is capped at 220 px/s; low friction (1.5/s) means about 150 px of glide after letting go. Reaches top speed in about 0.4 s.
   - Keyboard and mouse/touch both apply the same force. Pointer mode eases off near your finger so the orb settles there instead of circling.
   - Walls: stop dead (`wallBounce = 0`), until they become spikes.
-  - All tuning values live in Python (`PHYSICS` in `src/entry.py`) and are sent to the browser when a player joins.
+  - All tuning values live in Python (`PHYSICS` in `src/game.py`) and are sent to the browser when a player joins.
   - Other players are projected along their velocity between updates, so their glides look smooth.
 - [x] **Player bouncing** (2026-12-14, tested locally, not deployed yet)
   - The server detects contact, pushes the orbs apart (never overlapping) and exchanges momentum along the hit direction (equal masses, restitution 0.9). Tested: a top-speed orb hitting a resting one hands over ~95% of its speed.
   - Both players get corrected by the server, plus a small ring effect. Corrections are shown as a quick glide, not a snap, which smooths over lag.
   - A per-player "epoch" counter means moves sent before a bounce arrived are ignored, so lag can't undo a bounce.
+  - **Follow-up requested:** make it fully elastic, see **Player bouncing: fully elastic** in To do.
 - [x] **Stronger server movement check (anti-cheat)** (2026-12-14, tested locally, not deployed yet)
   - Distance budget per player: refills at max speed × 1.15 per second and can save up at most 0.5 s (~126 px) for lag. Replaces the old per-message `MAX_STEP`.
   - Rate limit: 25 messages/s, bursts up to 40; extras are dropped.

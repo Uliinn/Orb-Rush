@@ -118,6 +118,9 @@
     let players = new Map(); // id -> { id, name, color, score, x, y, vx, vy, t, rx, ry, ox, oy }
     let orbs = [];
     let rings = [];          // bump effects: { x, y, start }
+    let entities = new Map(); // server-driven things that move along paths (enemies, ...)
+    let heartbeat = 1;       // s; send a ping at least this often so the server's game clock keeps ticking
+    let clockOffset = 0;     // server time = performance.now()/1000 + clockOffset
     let lastSent = 0;
     let sent = { x: 0, y: 0, vx: 0, vy: 0 };
 
@@ -167,6 +170,9 @@
           playerR = msg.playerRadius;
           orbR = msg.orbRadius;
           if (msg.physics) phys = msg.physics;
+          if (msg.heartbeat) heartbeat = msg.heartbeat;
+          syncClock(msg.now, true);
+          entities = new Map((msg.entities || []).map((e) => [e.id, e]));
           canvas.width = world.w;
           canvas.height = world.h;
           players = new Map();
@@ -210,7 +216,36 @@
           updateBoard();
           break;
         }
+        case "tick":
+          // A batch of timed changes from the server's game loop.
+          syncClock(msg.t);
+          for (const c of msg.changes) applyChange(c);
+          break;
       }
+    }
+
+    // ---------- Server game clock ----------
+    function serverTime() { return performance.now() / 1000 + clockOffset; }
+
+    function syncClock(t, hard = false) {
+      if (t == null) return;
+      const offset = t - performance.now() / 1000;
+      // Messages arrive a little late, so the newest (largest) estimate is the best;
+      // ease toward it so the clock never jumps.
+      clockOffset = hard ? offset : clockOffset + (Math.max(offset, clockOffset) - clockOffset) * 0.5;
+    }
+
+    // Where a path is at server time t (same maths as game.Path.at in Python).
+    function pathAt(path, t) {
+      const end = path.until == null ? Infinity : path.until;
+      const dt = Math.min(Math.max(t - path.t, 0), end - path.t);
+      return { x: path.x + path.vx * dt, y: path.y + path.vy * dt };
+    }
+
+    // Changes inside a "tick". Each feature adds its own kinds.
+    function applyChange(c) {
+      if (c.entity) entities.set(c.entity.id, c.entity);
+      if (c.remove) entities.delete(c.remove);
     }
 
     // ---------- Input ----------
@@ -301,6 +336,10 @@
             type: "move", epoch: myEpoch,
             x: round1(me.x), y: round1(me.y), vx: round1(me.vx), vy: round1(me.vy),
           }));
+          lastSent = now;
+        } else if (now - lastSent >= heartbeat * 1000 && ws?.readyState === 1) {
+          // Standing still: a tiny heartbeat keeps the server's game clock running.
+          ws.send('{"type":"ping"}');
           lastSent = now;
         }
       }

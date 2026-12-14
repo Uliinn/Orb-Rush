@@ -45,13 +45,23 @@ Players are coloured circles in a shared arena. Move around, grab the glowing or
    - Every server correction bumps that player's **epoch**. Browsers echo their epoch with each move, so moves sent before a correction arrived are ignored and lag can't undo a bounce.
 6. Browsers show corrections as a quick glide rather than a snap, and project other players along their velocity between updates.
 
-This is event-driven: the Durable Object only runs when a message arrives, so there's no game-loop timer and idle rooms can hibernate.
+### Game loop without a timer
+
+A Durable Object alarm firing 20 times a second would use up the free plan's request limit, so the room has an **event-driven game loop** instead:
+
+- **Game clock:** everything happens at a game time (seconds), not "every tick".
+- **Paths:** anything that moves on its own is a straight-line path (start point, start time, velocity, end time). Its position at any moment is computed, not stepped, and browsers animate the same paths. Hits between paths are calculated exactly (when two moving circles first touch), so nothing can skip through something between checks.
+- **Event queue:** upcoming timed events (respawns, enemy retargets, despawns...) sorted by time.
+- **`advance(now)`:** runs every due event in time order and sends the resulting changes as one batched `tick` message. It runs on every incoming message. Moving players send ~20 messages/s; players standing still send a tiny `ping` heartbeat once per second, so the clock keeps running.
+- When the room empties, everything on the clock is cleared and the room can sleep.
 
 ### Message protocol (JSON over WebSocket)
 
 | Direction | Type | Payload |
 |---|---|---|
 | client → server | `move` | `x`, `y`, `vx`, `vy`, `epoch` |
+| client → server | `ping` | heartbeat, at least once per second while not moving |
+| server → client | `tick` | `t` (server time), `changes` (batched results of timed events) |
 | server → client | `welcome` | your `id`, world size, `physics` settings, all `players`, all `orbs` |
 | server → client | `join` / `leave` | the player / their `id` |
 | server → client | `move` | `id`, `x`, `y`, `vx`, `vy`, `epoch`, `bump` (sent back to you only when the server corrected you) |
@@ -60,10 +70,14 @@ This is event-driven: the Durable Object only runs when a message arrives, so th
 ## Project structure
 
 ```
-src/entry.py      Python Worker + GameRoom Durable Object (the game server)
-public/index.html Game client: canvas rendering, input, networking (plain JS; browsers need it)
-wrangler.jsonc    Worker config: Python flag, static assets, Durable Object binding + migration
-package.json      Wrangler as a dev dependency + npm scripts
+src/game.py         All game rules in plain Python (no Cloudflare imports): clock, events, paths,
+                    movement validation, bouncing, orbs. Testable with a fake clock.
+src/entry.py        Cloudflare glue: the Worker + GameRoom Durable Object (WebSockets, storage)
+tests/test_game.py  Unit tests for game.py (python -m unittest discover -s tests)
+public/index.html   Game client: canvas rendering, input, networking (plain JS; browsers need it)
+wrangler.jsonc      Worker config: Python flag, static assets, Durable Object binding + migration
+package.json        Wrangler as a dev dependency + npm scripts
+TASKS.md            Feature wishlist and progress
 ```
 
 The server logic is Python. The only JavaScript is the browser client, because that's what browsers run.
@@ -78,6 +92,12 @@ npm run dev          # runs the game locally at http://localhost:8787
 ```
 
 Open it in two browser tabs with the same room name to see the multiplayer working. The first request after starting can be slow while the Python runtime boots.
+
+Run the game-rule tests (any Python 3.10+, no dependencies):
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 To deploy to your own Cloudflare account:
 
