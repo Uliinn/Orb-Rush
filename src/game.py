@@ -42,16 +42,16 @@ RESPAWN_DELAY = 1.5      # s between dying and coming back
 SPAWN_PROTECTION = 1.0   # s after (re)spawning during which you can't die (orb blinks)
 SPAWN_MARGIN = 150       # spawn at least this far from the walls...
 SPAWN_SPACING = 120      # ...and from other players (best effort)...
-SPAWN_ENEMY_GAP = 300    # ...and from enemy triangles
+SPAWN_ENEMY_GAP = 300    # ...and from enemy triangles (measured to their edge)
 
 # Enemy triangles (moved by the server's event-driven game loop).
-ENEMY_R = 14                                   # hit radius
-ENEMY_SPEED = {"hunter": 200, "wanderer": 120}  # px/s, well below players (350): escapable, if you steer early
+ENEMY_R = {"hunter": 14, "wanderer": 56}       # hit radius; wanderers are giants
+ENEMY_SPEED = {"hunter": 200, "wanderer": 100}  # px/s, well below players (350): escapable, if you steer early
 ENEMY_LIFE = (20.0, 60.0)                      # s, random lifetime
 ENEMY_MAX = 12                                 # at most this many at once...
 ENEMY_BASE = 2                                 # ...target is ENEMY_BASE + 1 per player
 ENEMY_SPAWN_INTERVAL = 1.0                     # s between spawns while below the target
-ENEMY_SPAWN_MIN = 400                          # px from any player, at least...
+ENEMY_SPAWN_MIN = 400                          # px from any player to the enemy's edge, at least...
 ENEMY_SPAWN_PREFERRED = 600                    # ...ideally (off-screen)
 RETARGET_EVERY = 3.0                           # s; hunters pick the nearest player again
 
@@ -415,14 +415,14 @@ class Game:
 
     def safe_spot(self):
         """A random spot away from the walls and (if possible) from players and enemies."""
-        enemies = [e["path"].at(self.time) for e in self.entities.values()]
+        enemies = [(*e["path"].at(self.time), e["r"]) for e in self.entities.values()]
         best, best_score = None, -1.0
         for _ in range(30):
             x = self.rng.uniform(SPAWN_MARGIN, WORLD["w"] - SPAWN_MARGIN)
             y = self.rng.uniform(SPAWN_MARGIN, WORLD["h"] - SPAWN_MARGIN)
             player_gap = min((math.hypot(q["x"] - x, q["y"] - y) for q in self.players.values() if not q["dead"]),
                              default=math.inf)
-            enemy_gap = min((math.hypot(ex - x, ey - y) for ex, ey in enemies), default=math.inf)
+            enemy_gap = min((math.hypot(ex - x, ey - y) - r for ex, ey, r in enemies), default=math.inf)
             score = min(player_gap / SPAWN_SPACING, enemy_gap / SPAWN_ENEMY_GAP)
             if score >= 1:
                 return round(x, 1), round(y, 1)
@@ -443,14 +443,15 @@ class Game:
             self.spawn_scheduled = True
 
     def spawn_enemy(self, now):
-        spot = self.enemy_spawn_spot()
-        if spot is None:
-            return None  # everywhere is too close to a player right now; try again later
         hunters = sum(1 for e in self.entities.values() if e["kind"] == "hunter")
         kind = "wanderer" if len(self.entities) - hunters <= hunters else "hunter"
+        spot = self.enemy_spawn_spot(ENEMY_R[kind])
+        if spot is None:
+            return None  # everywhere is too close to a player right now; try again later
         e = {
             "id": f"e{next(self.enemy_ids)}",
             "kind": kind,
+            "r": ENEMY_R[kind],
             "speed": ENEMY_SPEED[kind],
             "born": now,
             "dies": now + self.rng.uniform(*ENEMY_LIFE),
@@ -468,15 +469,16 @@ class Game:
         self.emit({"kind": "enemy", "entity": entity_state(e)})
         return e
 
-    def enemy_spawn_spot(self):
-        """Random spot at least ENEMY_SPAWN_MIN from every living player (ideally off-screen)."""
-        margin = SPAWN_MARGIN
+    def enemy_spawn_spot(self, r):
+        """Random spot whose edge (radius r) is at least ENEMY_SPAWN_MIN from every living
+        player (ideally off-screen), fully inside the walls."""
+        margin = max(SPAWN_MARGIN, SPIKE + r + 20)
         living = [p for p in self.players.values() if not p["dead"]]
         best, best_gap = None, -1.0
         for _ in range(40):
             x = self.rng.uniform(margin, WORLD["w"] - margin)
             y = self.rng.uniform(margin, WORLD["h"] - margin)
-            gap = min((math.hypot(p["x"] - x, p["y"] - y) for p in living), default=math.inf)
+            gap = min((math.hypot(p["x"] - x, p["y"] - y) for p in living), default=math.inf) - r
             if gap >= ENEMY_SPAWN_PREFERRED:
                 return round(x, 1), round(y, 1)
             if gap > best_gap:
@@ -486,7 +488,7 @@ class Game:
     def wander(self, e, now):
         """Head for a random spot; an 'arrive' event fires when it gets there."""
         x, y = e["path"].at(now)
-        margin = SPIKE + ENEMY_R + 60
+        margin = SPIKE + e["r"] + 60
         tx = self.rng.uniform(margin, WORLD["w"] - margin)
         ty = self.rng.uniform(margin, WORLD["h"] - margin)
         e["path"] = Path.towards(x, y, tx, ty, e["speed"], now)
@@ -536,13 +538,13 @@ class Game:
             for p in self.players.values():
                 if p["dead"]:
                     continue
-                hit = first_contact(x0, y0, vx, vy, p["x"], p["y"], 0.0, 0.0, PLAYER_R + ENEMY_R, dt)
+                hit = first_contact(x0, y0, vx, vy, p["x"], p["y"], 0.0, 0.0, PLAYER_R + e["r"], dt)
                 if hit is not None:
                     self.kill(p, t0 + hit, "enemy")
 
     def touches_enemy(self, p, now):
-        reach = PLAYER_R + ENEMY_R
         for e in self.entities.values():
+            reach = PLAYER_R + e["r"]
             x, y = e["path"].at(now)
             if (x - p["x"]) ** 2 + (y - p["y"]) ** 2 < reach * reach:
                 return True
@@ -727,6 +729,7 @@ def entity_state(e):
     return {
         "id": e["id"],
         "kind": e["kind"],
+        "r": e["r"],
         "path": e["path"].to_dict(),
         "target": e.get("target"),
         "speed": e.get("speed", 0),

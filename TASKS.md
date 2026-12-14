@@ -12,12 +12,6 @@ Feature wishlist and progress tracker for Orb Rush.
 
 ## To do
 
-- [ ] **Giant Wanderers**
-  - Make Wanderers (the red X triangles) 4× the size of Hunters: radius 14 → 56 px, for both drawing and the hit area.
-  - Give each enemy type its own radius instead of one shared `ENEMY_R`.
-  - Scale the red X and the red edge thickness so they still look right.
-  - Spawn rules must use the bigger size: keep Wanderers far enough from players and fully inside the walls.
-  - Maybe make them a bit slower to make up for being easier to hit.
 - [ ] **Score makes your orb heavier**
   - Your orb's weight (mass) grows with your score, for example `mass = 1 + score / 10`, capped at about 4 so it never becomes unplayable.
   - **Heavier means:**
@@ -36,6 +30,19 @@ Feature wishlist and progress tracker for Orb Rush.
 _Nothing right now._
 
 ## Done
+
+- [x] **Giant Wanderers** (2026-12-14, tested locally, not deployed yet)
+  - `ENEMY_R = {"hunter": 14, "wanderer": 56}`: each enemy stores its own radius `r`, used for hit checks (`first_contact()` and touching) and sent to browsers in the enemy state.
+  - Drawing scales everything by `r / 14`: triangle, red edge, red X and the hunter's dot, so a giant is the same design at 4×. The minimap squares scale too.
+  - Spawning uses the size: the 400 px (ideally 600 px) gap is measured to the enemy's edge, the type is picked before the spot, giants spawn and wander fully inside the walls, and respawns keep 300 px from an enemy's edge.
+  - Wanderers slowed 120 → 100 px/s to make up for being easier to hit.
+  - Tested: 2 new unit tests (47 total: reach exactly 16 + 56 px; 200 giant spawn spots all ≥400 px from the player at the edge and inside the walls) and the enemy integration test on the real runtime.
+  - Original spec:
+    - Make Wanderers (the red X triangles) 4× the size of Hunters: radius 14 → 56 px, for both drawing and the hit area.
+    - Give each enemy type its own radius instead of one shared `ENEMY_R`.
+    - Scale the red X and the red edge thickness so they still look right.
+    - Spawn rules must use the bigger size: keep Wanderers far enough from players and fully inside the walls.
+    - Maybe make them a bit slower to make up for being easier to hit.
 
 - [x] **Icier floor** (2026-12-14, tested locally, not deployed yet)
   - `PHYSICS`: maxSpeed 350, accel 500, friction 0.4, stopSpeed 4 (the suggested values).

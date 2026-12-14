@@ -385,6 +385,29 @@ class EnemyTests(unittest.TestCase):
         self.hold_still(40.0)
         self.assertTrue(self.a["dead"], "a hunter catches a player who stands still")
 
+    def test_giant_wanderers_have_their_own_hit_radius(self):
+        w = self.game.spawn_enemy(0.0)  # first spawn is a wanderer
+        h = self.game.spawn_enemy(0.0)
+        self.assertEqual((w["kind"], w["r"]), ("wanderer", 4 * h["r"]), "wanderers are 4x hunters")
+        self.assertEqual(g.entity_state(w)["r"], w["r"], "browsers get the radius to draw with")
+        del self.game.entities[h["id"]]
+        reach = g.PLAYER_R + w["r"]
+        w["path"] = Path(2000.0 + reach + 3, 1500.0, 0.0)  # just out of reach
+        self.game.handle(self.a["id"], move(self.a, 2000.5, 1500.0), 0.2, Outbox())
+        self.assertFalse(self.a["dead"], "a near miss doesn't kill")
+        w["path"] = Path(2000.0 + reach - 3, 1500.0, 0.0)  # far from a hunter's reach, inside a giant's
+        self.game.handle(self.a["id"], move(self.a, 2001.0, 1500.0), 0.4, Outbox())
+        self.assertTrue(self.a["dead"], "the giant's whole body kills")
+
+    def test_giants_spawn_far_from_players_and_inside_the_walls(self):
+        r = g.ENEMY_R["wanderer"]
+        for _ in range(200):
+            spot = self.game.enemy_spawn_spot(r)
+            self.assertIsNotNone(spot)
+            x, y = spot
+            self.assertGreaterEqual(math.hypot(x - 2000, y - 1500) - r, g.ENEMY_SPAWN_MIN, "edge 400+ px from Alice")
+            self.assertTrue(g.SPIKE + r < x < g.WORLD["w"] - g.SPIKE - r and g.SPIKE + r < y < g.WORLD["h"] - g.SPIKE - r)
+
     def test_moving_into_an_enemy_kills(self):
         e = self.game.spawn_enemy(0.0)
         e["path"] = Path(2030.0, 1500.0, 0.0)  # parked right next to Alice
