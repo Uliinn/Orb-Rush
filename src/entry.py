@@ -48,7 +48,9 @@ class GameRoom(DurableObject):
         """Create the game on first use, rebuilding players and orbs if the room restarted."""
         if self.game is None:
             saved = await self.ctx.storage.get("orbs")
-            game = Game(now=time.time(), orbs=json.loads(saved) if saved else None)
+            # Local testing only: `wrangler dev --var ENEMIES:off` (never set in the config).
+            enemies = str(getattr(self.env, "ENEMIES", "on")) != "off"
+            game = Game(now=time.time(), orbs=json.loads(saved) if saved else None, enemies=enemies)
             for ws in self.ctx.getWebSockets():
                 p = load_player(ws)
                 if p:

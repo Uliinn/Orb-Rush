@@ -12,26 +12,37 @@ Feature wishlist and progress tracker for Orb Rush.
 
 ## To do
 
-- [ ] **Enemy triangles (NPCs)**
-  - Evil triangles: black fill with red edges, pointing in the direction they move.
-  - **Two types:**
-    - **Hunter** (red dot in the middle): moves towards the nearest player. It picks its target again every 3 seconds, so it can switch to a closer player, but not constantly. With no players around, it wanders like a Wanderer.
-    - **Wanderer** (red X in the middle): moves to a random spot on the map, then picks a new random spot, and repeats.
-  - Touching a triangle kills the player (uses **Dying and respawning**, including the explosion).
-  - Speed: slower than the players' max speed (for example Hunter about 160 px/s, Wanderer about 120 px/s), so you can always escape by moving well.
-  - **Spawning:** random positions, but not too close to any player (for example at least 400 px away, ideally off-screen), so nobody dies from a surprise spawn.
-  - **Lifetime:** each triangle lives a random 20–60 seconds, then fades or shrinks away. New ones spawn to replace them.
-  - **Max count:** at most 12 triangles at once, about half of each type. Scale down when few players are online (for example 2 + 1 per player, up to 12).
-  - The server controls the triangles (position, target, lifetime) so every player sees the same enemies. Clients only draw them and smooth their movement between updates.
-  - Built on **Server game loop**: triangles are paths plus events (retarget, new spot, despawn, spawn), not stepped by a timer.
-  - Hunters follow a moving player, so their path is "chase player X at speed V". Browsers steer them towards that player locally, and the server sends a correction whenever it retargets. (Moved here from **Server game loop**.)
-  - Use `first_contact()` in `src/game.py` for triangle-hits-player checks, so nothing can pass through a player between checks.
+_Nothing waiting._
 
 ## In progress
 
-_Nothing in progress._
+_Nothing right now._
 
 ## Done
+
+- [x] **Enemy triangles (NPCs)** (2026-12-14, tested locally, not deployed yet)
+  - Black triangles with red edges, pointing where they move. **Hunter** (red dot, 160 px/s) chases the nearest player and picks again every 3 s; **Wanderer** (red X, 120 px/s) roams between random spots.
+  - Touching one kills (same explosion and respawn as the spikes). Spawn protection still applies.
+  - Count: 2 + 1 per player, up to 12, alternating types; one spawns per second until the count is reached. Spawn ≥400 px from every player, off-screen when possible (≥600 px). Each lives 20–60 s, then shrinks away and is replaced.
+  - Server-controlled, built on the game loop: each enemy is a path plus events (spawn, despawn, retarget, arrive). Hits are checked with `first_contact()` between events, so nothing passes through a player.
+  - Hunters: the path is "chase player X at speed V". Browsers steer them locally; the server re-aims and sends a correction every 3 s, and right away when their target dies or leaves.
+  - Respawns and new players avoid spots near enemies. Enemies show on the minimap as red squares.
+  - Tested: 11 unit tests (45 total) and an integration test on the real runtime (3 enemies for 1 player, all spawned ≥1900 px away, a player standing still was caught after ~15 s).
+  - Dev-only switch: `npx wrangler dev --var ENEMIES:off` turns enemies off (used by the movement/death integration tests).
+  - Original spec:
+    - Evil triangles: black fill with red edges, pointing in the direction they move.
+    - **Two types:**
+      - **Hunter** (red dot in the middle): moves towards the nearest player. It picks its target again every 3 seconds, so it can switch to a closer player, but not constantly. With no players around, it wanders like a Wanderer.
+      - **Wanderer** (red X in the middle): moves to a random spot on the map, then picks a new random spot, and repeats.
+    - Touching a triangle kills the player (uses **Dying and respawning**, including the explosion).
+    - Speed: slower than the players' max speed (for example Hunter about 160 px/s, Wanderer about 120 px/s), so you can always escape by moving well.
+    - **Spawning:** random positions, but not too close to any player (for example at least 400 px away, ideally off-screen), so nobody dies from a surprise spawn.
+    - **Lifetime:** each triangle lives a random 20–60 seconds, then fades or shrinks away. New ones spawn to replace them.
+    - **Max count:** at most 12 triangles at once, about half of each type. Scale down when few players are online (for example 2 + 1 per player, up to 12).
+    - The server controls the triangles (position, target, lifetime) so every player sees the same enemies. Clients only draw them and smooth their movement between updates.
+    - Built on **Server game loop**: triangles are paths plus events (retarget, new spot, despawn, spawn), not stepped by a timer.
+    - Hunters follow a moving player, so their path is "chase player X at speed V". Browsers steer them towards that player locally, and the server sends a correction whenever it retargets. (Moved here from **Server game loop**.)
+    - Use `first_contact()` in `src/game.py` for triangle-hits-player checks, so nothing can pass through a player between checks.
 
 - [x] **Dying and respawning** (2026-12-14, tested locally, not deployed yet)
   - Spiky walls: spikes stick 14 px into the arena (`SPIKE` in `src/game.py`); touching a spike tip kills. Drawn along every edge.

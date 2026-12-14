@@ -92,7 +92,8 @@
       <ol id="board"></ol>
       <div class="hint">
         Move: WASD / arrow keys, or hold the mouse / finger on the arena.<br />
-        The ground is slippery: you keep gliding when you let go, and you can bump other players.
+        The ground is slippery: you keep gliding when you let go, and you can bump other players.<br />
+        Avoid the spiky walls and the red-edged triangles: hunters (dot) chase you, wanderers (X) roam.
       </div>
     </aside>
   </div>
@@ -177,7 +178,8 @@
           if (msg.physics) phys = msg.physics;
           if (msg.heartbeat) heartbeat = msg.heartbeat;
           syncClock(msg.now, true);
-          entities = new Map((msg.entities || []).map((e) => [e.id, e]));
+          entities = new Map();
+          (msg.entities || []).forEach(setEntity);
           if (msg.view) view = msg.view;
           if (msg.spike != null) spike = msg.spike;
           deathInfo = null;
@@ -252,7 +254,7 @@
 
     // Changes inside a "tick". Each feature adds its own kinds.
     function applyChange(c) {
-      if (c.entity) entities.set(c.entity.id, c.entity);
+      if (c.entity) setEntity(c.entity);
       if (c.remove) entities.delete(c.remove);
 
       const p = c.id && players.get(c.id);
@@ -270,6 +272,74 @@
                            dead: false, protectedUntil: c.protectedUntil, t: performance.now() });
         if (c.id === meId) { myEpoch = c.epoch; deathInfo = null; }
       }
+    }
+
+    // ---------- Enemy triangles ----------
+    // The server sends an enemy's state when it spawns, picks a new spot, or (hunters)
+    // retargets. Wanderers follow their path exactly; hunters steer towards their target
+    // player locally. Drawn positions glide to corrections instead of jumping.
+    function setEntity(e) {
+      const prev = entities.get(e.id);
+      const pos = pathAt(e.path, serverTime());
+      e.lx = pos.x; e.ly = pos.y;                       // where the logic says it is
+      e.rx = prev ? prev.rx : pos.x; e.ry = prev ? prev.ry : pos.y; // where it's drawn
+      e.heading = prev ? prev.heading : Math.atan2(e.path.vy, e.path.vx);
+      entities.set(e.id, e);
+    }
+
+    function stepEntities(dt, ease) {
+      const st = serverTime();
+      for (const e of entities.values()) {
+        const target = e.kind === "hunter" && e.target && players.get(e.target);
+        let nx, ny;
+        if (target && !target.dead) {
+          const dx = target.rx - e.lx, dy = target.ry - e.ly, d = Math.hypot(dx, dy);
+          const step = Math.min(d, e.speed * dt);
+          nx = d > 0 ? e.lx + (dx / d) * step : e.lx;
+          ny = d > 0 ? e.ly + (dy / d) * step : e.ly;
+        } else {
+          ({ x: nx, y: ny } = pathAt(e.path, st));
+        }
+        if (Math.hypot(nx - e.lx, ny - e.ly) > 0.01) e.heading = Math.atan2(ny - e.ly, nx - e.lx);
+        e.lx = nx; e.ly = ny;
+        e.rx += (e.lx - e.rx) * ease;
+        e.ry += (e.ly - e.ry) * ease;
+      }
+    }
+
+    function drawEnemy(e, st) {
+      // Grow in when spawning, shrink away at the end of its life.
+      const scale = Math.max(0, Math.min(1, (st - e.born) / 0.4, (e.dies - st) / 0.6));
+      if (scale <= 0) return;
+      const R = 18 * scale;
+      ctx.save();
+      ctx.translate(e.rx, e.ry);
+      ctx.rotate(e.heading);
+      ctx.beginPath();
+      ctx.moveTo(R, 0);
+      ctx.lineTo(-R * 0.6, R * 0.8);
+      ctx.lineTo(-R * 0.6, -R * 0.8);
+      ctx.closePath();
+      ctx.fillStyle = "#0b0b10";
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = "#ff3b3b";
+      ctx.stroke();
+      ctx.rotate(-e.heading);
+      ctx.fillStyle = ctx.strokeStyle = "#ff3b3b";
+      if (e.kind === "hunter") {
+        ctx.beginPath();
+        ctx.arc(0, 0, 3.5 * scale, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        const k = 4 * scale;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(-k, -k); ctx.lineTo(k, k);
+        ctx.moveTo(k, -k); ctx.lineTo(-k, k);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     // Burst into small particles in the orb's colour that fly out and fade (~0.5 s).
@@ -403,6 +473,8 @@
         }
       }
 
+      stepEntities(dt, ease);
+
       // The camera follows our own orb (where it's drawn), even right up to the walls.
       if (me) { cam.x = me.rx; cam.y = me.ry; }
       else { cam.x = world.w / 2; cam.y = world.h / 2; }
@@ -471,6 +543,10 @@
       ctx.textAlign = "center";
       ctx.font = "600 13px system-ui, sans-serif";
       const st = serverTime();
+      for (const e of entities.values()) {
+        if (visible(e.rx, e.ry, 40)) drawEnemy(e, st);
+      }
+
       for (const p of players.values()) {
         if (p.dead || !visible(p.rx, p.ry, 60)) continue;
         // Spawn protection: blink until it runs out.
@@ -553,6 +629,9 @@
       // your view
       ctx.strokeStyle = "rgba(255,255,255,0.5)";
       ctx.strokeRect(mx + (cam.x - view.w / 2) * s, my + (cam.y - view.h / 2) * s, view.w * s, view.h * s);
+
+      ctx.fillStyle = "#ff3b3b";
+      for (const e of entities.values()) ctx.fillRect(mx + e.rx * s - 1.5, my + e.ry * s - 1.5, 3, 3);
 
       for (const p of players.values()) {
         if (p.dead) continue;

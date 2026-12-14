@@ -41,7 +41,19 @@ SPIKE = 14               # px; spikes stick this far into the arena. Touching a 
 RESPAWN_DELAY = 1.5      # s between dying and coming back
 SPAWN_PROTECTION = 1.0   # s after (re)spawning during which you can't die (orb blinks)
 SPAWN_MARGIN = 150       # spawn at least this far from the walls...
-SPAWN_SPACING = 120      # ...and from other players (best effort)
+SPAWN_SPACING = 120      # ...and from other players (best effort)...
+SPAWN_ENEMY_GAP = 300    # ...and from enemy triangles
+
+# Enemy triangles (moved by the server's event-driven game loop).
+ENEMY_R = 14                                   # hit radius
+ENEMY_SPEED = {"hunter": 160, "wanderer": 120}  # px/s, slower than players (220)
+ENEMY_LIFE = (20.0, 60.0)                      # s, random lifetime
+ENEMY_MAX = 12                                 # at most this many at once...
+ENEMY_BASE = 2                                 # ...target is ENEMY_BASE + 1 per player
+ENEMY_SPAWN_INTERVAL = 1.0                     # s between spawns while below the target
+ENEMY_SPAWN_MIN = 400                          # px from any player, at least...
+ENEMY_SPAWN_PREFERRED = 600                    # ...ideally (off-screen)
+RETARGET_EVERY = 3.0                           # s; hunters pick the nearest player again
 
 # Slippery-ground movement. The browser simulates its own orb with these values.
 PHYSICS = {
@@ -188,8 +200,9 @@ class EventQueue:
 # The game
 # ---------------------------------------------------------------------------
 class Game:
-    def __init__(self, now=0.0, orbs=None, rng=None):
+    def __init__(self, now=0.0, orbs=None, rng=None, enemies=True):
         self.rng = rng or random.Random()
+        self.enemies_enabled = enemies  # False only for tests
         self.time = now
         self.players = {}       # id -> player dict
         self.orbs_dirty = False  # orbs changed and must be saved
@@ -203,7 +216,13 @@ class Game:
         self.entities = {}      # things that move on their own (enemies, ...): id -> dict with a Path
         self.dirty = set()      # player ids whose saved copy must be updated
         self.changes = []       # changes waiting for the next batched "tick" message
+        self.enemy_ids = itertools.count(1)
+        self.spawn_scheduled = False
         self.on("respawn", respawn_player)
+        self.on("spawn", spawn_tick)
+        self.on("despawn", despawn_enemy)
+        self.on("retarget", retarget_hunter)
+        self.on("arrive", enemy_arrived)
 
     # ----- game clock -----
     def on(self, kind, handler):
@@ -220,12 +239,18 @@ class Game:
         self.flush(out)
 
     def run_due(self, now):
+        """Run due events in time order. Between two events every enemy moves in a
+        straight line, so enemies are swept piece by piece and hits are exact."""
         now = max(now, self.time)  # the clock never runs backwards
+        t = self.time
         while (event := self.events.pop_due(now)) is not None:
-            self.time = max(self.time, event.at)
+            at = max(t, event.at)
+            self.sweep(t, at)
+            t = self.time = at
             handler = self.handlers.get(event.kind)
             if handler:
                 handler(self, event, self.changes)
+        self.sweep(t, now)
         self.time = now
 
     def emit(self, change):
@@ -241,6 +266,7 @@ class Game:
         """Room became empty: drop everything that lives on the clock."""
         self.events.clear()
         self.entities.clear()
+        self.spawn_scheduled = False
 
     # ----- players joining and leaving -----
     def add_player(self, name, now, out):
@@ -266,6 +292,7 @@ class Game:
         }
         self.players[p["id"]] = p
         self.dirty.add(p["id"])
+        self.ensure_spawning(now)  # more players -> more enemies
         out.to(p["id"], self.welcome(p["id"]))
         out.to_all({"type": "join", "player": public(p)}, skip=p["id"])
         return p
@@ -277,6 +304,7 @@ class Game:
         self.players[p["id"]] = p
         if p["dead"]:  # their respawn event was lost with the old room: bring them back now
             self.schedule(self.time, "respawn", player=p["id"])
+        self.ensure_spawning(self.time)  # enemies aren't saved; a restarted room spawns new ones
 
     def remove_player(self, player_id, now, out):
         if self.players.pop(player_id, None) is None:
@@ -339,10 +367,13 @@ class Game:
         if bumped:
             corrected = True
 
-        # Spiky walls: anyone touching them dies, including players knocked into them.
+        # Spiky walls and enemy triangles: anyone touching them dies,
+        # including players knocked into them.
         for q in (p, *bumped):
             if self.touches_spikes(q):
                 self.kill(q, now, "spikes")
+            elif self.touches_enemy(q, now):
+                self.kill(q, now, "enemy")
 
         eaten = [] if p["dead"] else self.collect_orbs(p)
         if corrected:
@@ -376,21 +407,146 @@ class Game:
         self.emit({"kind": "death", "id": p["id"], "x": round(p["x"], 1), "y": round(p["y"], 1),
                    "cause": cause, "was": was, "respawnAt": round(now + RESPAWN_DELAY, 3)})
         self.schedule(now + RESPAWN_DELAY, "respawn", player=p["id"])
+        # Hunters chasing this player pick a new target straight away.
+        for e in self.entities.values():
+            if e["target"] == p["id"]:
+                self.schedule_retarget(e, now)
         return True
 
     def safe_spot(self):
-        """A random spot away from the walls and (if possible) from other players."""
-        best, best_gap = None, -1.0
+        """A random spot away from the walls and (if possible) from players and enemies."""
+        enemies = [e["path"].at(self.time) for e in self.entities.values()]
+        best, best_score = None, -1.0
         for _ in range(30):
             x = self.rng.uniform(SPAWN_MARGIN, WORLD["w"] - SPAWN_MARGIN)
             y = self.rng.uniform(SPAWN_MARGIN, WORLD["h"] - SPAWN_MARGIN)
-            gap = min((math.hypot(q["x"] - x, q["y"] - y) for q in self.players.values() if not q["dead"]),
-                      default=math.inf)
-            if gap >= SPAWN_SPACING:
+            player_gap = min((math.hypot(q["x"] - x, q["y"] - y) for q in self.players.values() if not q["dead"]),
+                             default=math.inf)
+            enemy_gap = min((math.hypot(ex - x, ey - y) for ex, ey in enemies), default=math.inf)
+            score = min(player_gap / SPAWN_SPACING, enemy_gap / SPAWN_ENEMY_GAP)
+            if score >= 1:
+                return round(x, 1), round(y, 1)
+            if score > best_score:
+                best, best_score = (round(x, 1), round(y, 1)), score
+        return best
+
+    # ----- enemy triangles -----
+    def enemy_target(self):
+        if not self.enemies_enabled or not self.players:
+            return 0
+        return min(ENEMY_MAX, ENEMY_BASE + len(self.players))
+
+    def ensure_spawning(self, at):
+        """Make sure a spawn check is coming up (one chain at a time)."""
+        if not self.spawn_scheduled and len(self.entities) < self.enemy_target():
+            self.schedule(at, "spawn")
+            self.spawn_scheduled = True
+
+    def spawn_enemy(self, now):
+        spot = self.enemy_spawn_spot()
+        if spot is None:
+            return None  # everywhere is too close to a player right now; try again later
+        hunters = sum(1 for e in self.entities.values() if e["kind"] == "hunter")
+        kind = "wanderer" if len(self.entities) - hunters <= hunters else "hunter"
+        e = {
+            "id": f"e{next(self.enemy_ids)}",
+            "kind": kind,
+            "speed": ENEMY_SPEED[kind],
+            "born": now,
+            "dies": now + self.rng.uniform(*ENEMY_LIFE),
+            "target": None,
+            "path": Path(spot[0], spot[1], now),
+            "retarget_event": None,
+        }
+        self.entities[e["id"]] = e
+        self.schedule(e["dies"], "despawn", enemy=e["id"])
+        if kind == "hunter":
+            self.retarget(e, now)
+            e["retarget_event"] = self.schedule(now + RETARGET_EVERY, "retarget", enemy=e["id"])
+        else:
+            self.wander(e, now)
+        self.emit({"kind": "enemy", "entity": entity_state(e)})
+        return e
+
+    def enemy_spawn_spot(self):
+        """Random spot at least ENEMY_SPAWN_MIN from every living player (ideally off-screen)."""
+        margin = SPAWN_MARGIN
+        living = [p for p in self.players.values() if not p["dead"]]
+        best, best_gap = None, -1.0
+        for _ in range(40):
+            x = self.rng.uniform(margin, WORLD["w"] - margin)
+            y = self.rng.uniform(margin, WORLD["h"] - margin)
+            gap = min((math.hypot(p["x"] - x, p["y"] - y) for p in living), default=math.inf)
+            if gap >= ENEMY_SPAWN_PREFERRED:
                 return round(x, 1), round(y, 1)
             if gap > best_gap:
                 best, best_gap = (round(x, 1), round(y, 1)), gap
-        return best
+        return best if best_gap >= ENEMY_SPAWN_MIN else None
+
+    def wander(self, e, now):
+        """Head for a random spot; an 'arrive' event fires when it gets there."""
+        x, y = e["path"].at(now)
+        margin = SPIKE + ENEMY_R + 60
+        tx = self.rng.uniform(margin, WORLD["w"] - margin)
+        ty = self.rng.uniform(margin, WORLD["h"] - margin)
+        e["path"] = Path.towards(x, y, tx, ty, e["speed"], now)
+        self.schedule(e["path"].t_end, "arrive", enemy=e["id"])
+
+    def retarget(self, e, now):
+        """Hunters chase the nearest living player; with nobody around they wander."""
+        x, y = e["path"].at(now)
+        living = [p for p in self.players.values() if not p["dead"]]
+        if living:
+            target = min(living, key=lambda p: math.hypot(p["x"] - x, p["y"] - y))
+            e["target"] = target["id"]
+            self.aim_hunter(e, now)
+        else:
+            e["target"] = None
+            self.wander(e, now)
+
+    def schedule_retarget(self, e, at):
+        if e["retarget_event"]:
+            self.events.cancel(e["retarget_event"])
+        e["retarget_event"] = self.schedule(at, "retarget", enemy=e["id"])
+
+    def aim_hunter(self, e, now):
+        """Point a hunter's straight-line path at its target's current position."""
+        target = self.players.get(e["target"]) if e["target"] else None
+        if target is None or target["dead"]:
+            return  # keep going straight until the next retarget
+        x, y = e["path"].at(now)
+        e["path"] = Path.towards(x, y, target["x"], target["y"], e["speed"], now)
+
+    def sweep(self, t0, t1):
+        """Move enemies from t0 to t1 and kill any player they touch on the way.
+        Exact: uses the moment the two circles first touch, so a fast enemy can't
+        pass through a player between two checks."""
+        if not self.entities:
+            return
+        for e in self.entities.values():
+            if e["kind"] == "hunter":
+                self.aim_hunter(e, t0)
+        dt = t1 - t0
+        if dt <= 0:
+            return
+        for e in list(self.entities.values()):
+            x0, y0 = e["path"].at(t0)
+            x1, y1 = e["path"].at(t1)
+            vx, vy = (x1 - x0) / dt, (y1 - y0) / dt
+            for p in self.players.values():
+                if p["dead"]:
+                    continue
+                hit = first_contact(x0, y0, vx, vy, p["x"], p["y"], 0.0, 0.0, PLAYER_R + ENEMY_R, dt)
+                if hit is not None:
+                    self.kill(p, t0 + hit, "enemy")
+
+    def touches_enemy(self, p, now):
+        reach = PLAYER_R + ENEMY_R
+        for e in self.entities.values():
+            x, y = e["path"].at(now)
+            if (x - p["x"]) ** 2 + (y - p["y"]) ** 2 < reach * reach:
+                return True
+        return False
 
     # ----- game rules -----
     def apply_move(self, p, msg, now):
@@ -508,6 +664,44 @@ def respawn_player(game, event, changes):
     changes.append({"kind": "respawn", **state(p), "protectedUntil": round(p["protectedUntil"], 3)})
 
 
+def spawn_tick(game, event, changes):
+    """Event: spawn one enemy if below the target count, and keep going until there."""
+    game.spawn_scheduled = False
+    if len(game.entities) < game.enemy_target():
+        game.spawn_enemy(event.at)
+    game.ensure_spawning(event.at + ENEMY_SPAWN_INTERVAL)
+
+
+def despawn_enemy(game, event, changes):
+    """Event: an enemy's lifetime is over. A replacement spawns shortly after."""
+    e = game.entities.pop(event.data["enemy"], None)
+    if e is None:
+        return
+    if e["retarget_event"]:
+        game.events.cancel(e["retarget_event"])
+    changes.append({"kind": "enemy", "remove": e["id"]})
+    game.ensure_spawning(event.at + ENEMY_SPAWN_INTERVAL)
+
+
+def retarget_hunter(game, event, changes):
+    """Event (every 3 s per hunter): chase whoever is nearest now."""
+    e = game.entities.get(event.data["enemy"])
+    if e is None:
+        return
+    game.retarget(e, event.at)
+    e["retarget_event"] = game.schedule(event.at + RETARGET_EVERY, "retarget", enemy=e["id"])
+    changes.append({"kind": "enemy", "entity": entity_state(e)})
+
+
+def enemy_arrived(game, event, changes):
+    """Event: a wandering enemy reached its spot; pick a new one."""
+    e = game.entities.get(event.data["enemy"])
+    if e is None or e["target"] is not None or abs(e["path"].t_end - event.at) > 1e-6:
+        return  # gone, chasing someone, or an old event from a path that has since changed
+    game.wander(e, event.at)
+    changes.append({"kind": "enemy", "entity": entity_state(e)})
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -528,8 +722,17 @@ def state(p):
 
 
 def entity_state(e):
-    """What clients need to animate a self-moving thing: its kind and current path."""
-    return {"id": e["id"], "kind": e["kind"], "path": e["path"].to_dict()}
+    """What clients need to animate an enemy: its path (wanderers follow it exactly),
+    its target (hunters steer towards that player locally), speed and lifetime."""
+    return {
+        "id": e["id"],
+        "kind": e["kind"],
+        "path": e["path"].to_dict(),
+        "target": e.get("target"),
+        "speed": e.get("speed", 0),
+        "born": round(e.get("born", 0.0), 3),
+        "dies": round(e.get("dies", 0.0), 3),
+    }
 
 
 def parse_message(message):

@@ -178,7 +178,7 @@ class WorldTests(unittest.TestCase):
 
 class DeathTests(unittest.TestCase):
     def setUp(self):
-        self.game = Game(now=0.0, rng=random.Random(5))
+        self.game = Game(now=0.0, rng=random.Random(5), enemies=False)
         self.a = self.game.add_player("Alice", 0.0, Outbox())
         self.b = self.game.add_player("Bob", 0.0, Outbox())
         self.a.update(x=500.0, y=500.0, score=7)
@@ -266,11 +266,154 @@ class DeathTests(unittest.TestCase):
             self.assertGreaterEqual(min(others), g.SPAWN_SPACING)
 
 
+class EnemyTests(unittest.TestCase):
+    def setUp(self):
+        self.game = Game(now=0.0, rng=random.Random(7))
+        self.a = self.game.add_player("Alice", 0.0, Outbox())
+        self.a.update(x=2000.0, y=1500.0, protectedUntil=0.0)
+
+    def ping(self, t, p=None):
+        out = Outbox()
+        self.game.handle((p or self.a)["id"], json.dumps({"type": "ping"}), t, out)
+        return out
+
+    def enemy_changes(self, out):
+        return [c for m in sent(out, "tick") for c in m["changes"] if c["kind"] == "enemy"]
+
+    def hold_still(self, until, step=1.0, start=0.0):
+        """Alice stands still and pings once per second (like the browser heartbeat)."""
+        t = start
+        while t < until:
+            t = min(until, t + step)
+            self.ping(t)
+            if self.a["dead"]:
+                return t
+        return t
+
+    def test_spawns_up_to_target_one_per_second(self):
+        self.assertEqual(self.game.enemy_target(), 3)  # 2 + 1 player
+        self.ping(0.0)
+        self.assertEqual(len(self.game.entities), 1)
+        self.ping(2.5)
+        self.assertEqual(len(self.game.entities), 3)
+        self.ping(10.0)
+        self.assertEqual(len(self.game.entities), 3)
+
+    def test_spawn_far_from_players_and_mixed_types(self):
+        self.game.enemy_target = lambda: 12
+        self.a.update(protectedUntil=math.inf)  # keep Alice alive in the middle
+        spawns = []
+        t = 0.0
+        while len(self.game.entities) < 12 and t < 30:
+            out = self.ping(t)
+            # A spawn message carries the enemy's path starting at its birth time.
+            spawns += [c["entity"] for c in self.enemy_changes(out)
+                       if "entity" in c and c["entity"]["path"]["t"] == c["entity"]["born"]]
+            t += 1.0
+        kinds = [e["kind"] for e in self.game.entities.values()]
+        self.assertEqual(len(kinds), 12)
+        self.assertEqual(kinds.count("hunter"), 6)
+        self.assertGreaterEqual(len(spawns), 12)
+        for s in spawns:
+            gap = math.hypot(s["path"]["x"] - 2000, s["path"]["y"] - 1500)
+            self.assertGreaterEqual(gap, g.ENEMY_SPAWN_MIN)
+
+    def test_max_count_scales_with_players(self):
+        for i in range(20):
+            self.game.players[f"p{i}"] = dict(self.a, id=f"p{i}")
+        self.assertEqual(self.game.enemy_target(), g.ENEMY_MAX)
+
+    def test_lifetime_and_replacement(self):
+        self.ping(0.0)
+        first = set(self.game.entities)
+        dies = {e["dies"] for e in self.game.entities.values()}
+        self.assertTrue(all(g.ENEMY_LIFE[0] <= d <= g.ENEMY_LIFE[1] for d in dies))
+        # Jump 61 s ahead in one go (fake clock): all first enemies are gone, replaced.
+        self.a.update(protectedUntil=math.inf)  # keep Alice out of it
+        out = self.ping(61.0)
+        self.assertTrue(first.isdisjoint(self.game.entities), "the original enemies despawned")
+        removed = [c["remove"] for c in self.enemy_changes(out) if "remove" in c]
+        self.assertTrue(first <= set(removed))
+        self.assertGreater(len(self.game.entities), 0, "replacements spawned")
+
+    def test_wanderer_picks_new_spots(self):
+        e = self.game.spawn_enemy(0.0)  # first spawn is a wanderer
+        self.assertEqual(e["kind"], "wanderer")
+        first_end = e["path"].t_end
+        self.a.update(protectedUntil=math.inf)
+        out = self.ping(first_end + 0.01)
+        self.assertGreater(e["path"].t0, 0, "a new path started on arrival")
+        self.assertIn(e["id"], [c["entity"]["id"] for c in self.enemy_changes(out) if "entity" in c])
+
+    def test_hunter_chases_nearest_and_retargets(self):
+        self.game.spawn_enemy(0.0)
+        h = self.game.spawn_enemy(0.0)
+        self.assertEqual(h["kind"], "hunter")
+        self.assertEqual(h["target"], self.a["id"])
+        start = h["path"].at(0.0)
+        d0 = math.hypot(start[0] - 2000, start[1] - 1500)
+        self.a.update(protectedUntil=math.inf)
+        self.ping(1.0)
+        x, y = h["path"].at(1.0)
+        self.assertAlmostEqual(d0 - math.hypot(x - 2000, y - 1500), g.ENEMY_SPEED["hunter"], delta=1)
+
+        # A second player appears right next to the hunter: after the next retarget it switches.
+        b = self.game.add_player("Bob", 1.0, Outbox())
+        hx, hy = h["path"].at(1.0)
+        b.update(x=hx + 200, y=hy, protectedUntil=math.inf)
+        self.ping(2.0)
+        self.assertEqual(h["target"], self.a["id"], "doesn't switch before 3 s")
+        out = self.ping(3.01)
+        self.assertEqual(h["target"], b["id"], "switched to the closer player at the 3 s retarget")
+        self.assertTrue(any(c.get("entity", {}).get("target") == b["id"] for c in self.enemy_changes(out)))
+
+    def test_enemy_cannot_pass_through_a_still_player_between_heartbeats(self):
+        # A wanderer heading straight through Alice, who only pings once per second.
+        e = self.game.spawn_enemy(0.0)
+        e["path"] = Path.towards(1800.0, 1500.0, 2300.0, 1500.0, 120, 0.0)
+        e["dies"] = 999.0
+        died_at = self.hold_still(5.0)
+        self.assertTrue(self.a["dead"], "the enemy touched Alice between two pings")
+        self.assertLessEqual(died_at, 2.0)
+
+    def test_hunter_kills_and_retargets(self):
+        self.game.spawn_enemy(0.0)
+        h = self.game.spawn_enemy(0.0)
+        self.hold_still(40.0)
+        self.assertTrue(self.a["dead"], "a hunter catches a player who stands still")
+
+    def test_moving_into_an_enemy_kills(self):
+        e = self.game.spawn_enemy(0.0)
+        e["path"] = Path(2030.0, 1500.0, 0.0)  # parked right next to Alice
+        out = Outbox()
+        self.game.handle(self.a["id"], move(self.a, 2005.0, 1500.0), 0.5, out)
+        self.assertTrue(self.a["dead"])
+
+    def test_spawn_protection_and_safe_respawn(self):
+        e = self.game.spawn_enemy(0.0)
+        e["path"] = Path(2010.0, 1500.0, 0.0)
+        e["dies"] = 999.0
+        self.a.update(protectedUntil=5.0)
+        self.ping(1.0)
+        self.assertFalse(self.a["dead"], "protected players can't be killed")
+        x, y = self.game.safe_spot()
+        self.assertGreaterEqual(math.hypot(x - 2010, y - 1500), g.SPAWN_ENEMY_GAP)
+
+    def test_empty_room_clears_enemies(self):
+        self.ping(3.0)
+        self.assertGreater(len(self.game.entities), 0)
+        self.game.remove_player(self.a["id"], 4.0, Outbox())
+        self.assertEqual(self.game.entities, {})
+        b = self.game.add_player("Bob", 10.0, Outbox())
+        self.game.handle(b["id"], json.dumps({"type": "ping"}), 10.0, Outbox())
+        self.assertEqual(len(self.game.entities), 1, "spawning starts again for the next player")
+
+
 class MovementTests(unittest.TestCase):
     """Slippery movement, anti-cheat and bouncing, with a fake clock."""
 
     def setUp(self):
-        self.game = Game(now=0.0, rng=random.Random(2))
+        self.game = Game(now=0.0, rng=random.Random(2), enemies=False)
         self.a = self.game.add_player("Alice", 0.0, Outbox())
         self.b = self.game.add_player("Bob", 0.0, Outbox())
         # Park them apart, standing still.

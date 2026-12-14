@@ -2,7 +2,7 @@
 
 A tiny real-time multiplayer browser game, built as an experiment to **try out Cloudflare Workers**: specifically, how far you can get with a serverless platform, a stateful game server written in **Python**, and nothing but the free plan.
 
-Players are coloured circles in a shared 4000 × 3000 arena; the camera follows your orb, with a minimap in the corner. Move around on slippery ground, grab the glowing orbs, bump other players, and climb the live scoreboard. But the walls are lined with spikes: touch them and you explode, lose your score, and respawn. Anyone who opens the same room name joins the same game, on desktop or mobile.
+Players are coloured circles in a shared 4000 × 3000 arena; the camera follows your orb, with a minimap in the corner. Move around on slippery ground, grab the glowing orbs, bump other players, and climb the live scoreboard. But the walls are lined with spikes, and evil triangles roam the arena (hunters chase you, wanderers drift around): touch either and you explode, lose your score, and respawn. Anyone who opens the same room name joins the same game, on desktop or mobile.
 
 > This is a learning project, not a production game. It exists to explore the Cloudflare Workers platform.
 
@@ -43,6 +43,7 @@ Players are coloured circles in a shared 4000 × 3000 arena; the camera follows 
    - **Bouncing:** the server detects player-vs-player contact, separates the orbs and exchanges momentum along the hit direction, fully elastically (a fast orb pushes a slow one harder, and no speed is lost), then corrects both players.
    - **Orb pickups** are decided by the server, so scores can't be faked.
    - **Deaths** too: touching the spiky walls (also when knocked into them) kills. The respawn 1.5 s later is a timed event in the game loop, at a safe spot, with 1 s of spawn protection.
+   - **Enemies** are fully server-controlled: 2 + 1 per player (max 12), spawned far from players, each living 20–60 s. Wanderers glide between random spots; hunters chase the nearest player, re-aiming every 3 s (browsers steer them in between). Touching one kills.
    - Every server correction bumps that player's **epoch**. Browsers echo their epoch with each move, so moves sent before a correction arrived are ignored and lag can't undo a bounce.
 6. Browsers show corrections as a quick glide rather than a snap, and project other players along their velocity between updates.
 
@@ -62,8 +63,8 @@ A Durable Object alarm firing 20 times a second would use up the free plan's req
 |---|---|---|
 | client → server | `move` | `x`, `y`, `vx`, `vy`, `epoch` |
 | client → server | `ping` | heartbeat, at least once per second while not moving |
-| server → client | `tick` | `t` (server time), `changes`: batched `death` / `respawn` (and later enemy) changes |
-| server → client | `welcome` | your `id`, `world` and `view` size, `physics` settings, all `players`, all `orbs` |
+| server → client | `tick` | `t` (server time), `changes`: batched `death` / `respawn` / `enemy` changes (an enemy's full state, or `remove`) |
+| server → client | `welcome` | your `id`, `world` and `view` size, `physics` settings, all `players`, `orbs` and enemy `entities` |
 | server → client | `join` / `leave` | the player / their `id` |
 | server → client | `move` | `id`, `x`, `y`, `vx`, `vy`, `epoch`, `bump` (sent back to you only when the server corrected you) |
 | server → client | `score` | `id`, new `score`, only the replaced `orbs` (`i`, `x`, `y`) |
@@ -72,7 +73,7 @@ A Durable Object alarm firing 20 times a second would use up the free plan's req
 
 ```
 src/game.py         All game rules in plain Python (no Cloudflare imports): clock, events, paths,
-                    movement validation, bouncing, orbs. Testable with a fake clock.
+                    movement validation, bouncing, orbs, deaths, enemies. Testable with a fake clock.
 src/entry.py        Cloudflare glue: the Worker + GameRoom Durable Object (WebSockets, storage)
 tests/test_game.py  Unit tests for game.py (python -m unittest discover -s tests)
 public/index.html   Game client: canvas rendering, input, networking (plain JS; browsers need it)
@@ -99,6 +100,8 @@ Run the game-rule tests (any Python 3.10+, no dependencies):
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+For testing without enemies getting in the way, start the dev server with `npx wrangler dev --var ENEMIES:off`.
 
 To deploy to your own Cloudflare account:
 
