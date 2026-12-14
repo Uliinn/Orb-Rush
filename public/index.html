@@ -117,7 +117,7 @@
     let cam = { x: 400, y: 300 };   // world point shown at the centre of the screen
     let playerR = 16, orbR = 8;
     // Movement physics. Overwritten by the server's values in the welcome message.
-    let phys = { maxSpeed: 220, accel: 700, friction: 1.5, wallBounce: 0, stopSpeed: 8 };
+    let phys = { maxSpeed: 350, accel: 500, friction: 0.4, wallBounce: 0, stopSpeed: 4 }; // replaced by the server's values
     let players = new Map(); // id -> { id, name, color, score, x, y, vx, vy, t, rx, ry, ox, oy }
     let orbs = [];
     let rings = [];          // bump effects: { x, y, start }

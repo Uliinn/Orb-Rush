@@ -357,10 +357,13 @@ class EnemyTests(unittest.TestCase):
         x, y = h["path"].at(1.0)
         self.assertAlmostEqual(d0 - math.hypot(x - 2000, y - 1500), g.ENEMY_SPEED["hunter"], delta=1)
 
-        # A second player appears right next to the hunter: after the next retarget it switches.
+        # A second player appears next to where the hunter will be at 3 s: after the next
+        # retarget it switches to Bob.
         b = self.game.add_player("Bob", 1.0, Outbox())
-        hx, hy = h["path"].at(1.0)
-        b.update(x=hx + 200, y=hy, protectedUntil=math.inf)
+        hx, hy = h["path"].at(3.0)
+        vx, vy = h["path"].vx, h["path"].vy
+        speed = math.hypot(vx, vy)
+        b.update(x=hx - vy / speed * 60, y=hy + vx / speed * 60, protectedUntil=math.inf)
         self.ping(2.0)
         self.assertEqual(h["target"], self.a["id"], "doesn't switch before 3 s")
         out = self.ping(3.01)
@@ -448,8 +451,8 @@ class MovementTests(unittest.TestCase):
         self.t = 5.0  # budget fully refilled
         out = Outbox()
         x0 = self.a["x"]
-        for i in range(300):  # 300 messages at the same instant, 5 px each
-            self.game.handle(self.a["id"], move(self.a, x0 + (i + 1) * 5, 300, epoch=0), self.t, out)
+        for i in range(300):  # 300 messages at the same instant, 10 px each (more than the budget)
+            self.game.handle(self.a["id"], move(self.a, x0 + (i + 1) * 10, 300, epoch=0), self.t, out)
         self.assertLessEqual(self.a["x"] - x0, g.MAX_BUDGET + 0.01)
         self.assertGreater(self.a["epoch"], 0, "cheater should get a correction")
 

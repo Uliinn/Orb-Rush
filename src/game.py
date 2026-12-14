@@ -46,7 +46,7 @@ SPAWN_ENEMY_GAP = 300    # ...and from enemy triangles
 
 # Enemy triangles (moved by the server's event-driven game loop).
 ENEMY_R = 14                                   # hit radius
-ENEMY_SPEED = {"hunter": 160, "wanderer": 120}  # px/s, slower than players (220)
+ENEMY_SPEED = {"hunter": 200, "wanderer": 120}  # px/s, well below players (350): escapable, if you steer early
 ENEMY_LIFE = (20.0, 60.0)                      # s, random lifetime
 ENEMY_MAX = 12                                 # at most this many at once...
 ENEMY_BASE = 2                                 # ...target is ENEMY_BASE + 1 per player
@@ -57,11 +57,11 @@ RETARGET_EVERY = 3.0                           # s; hunters pick the nearest pla
 
 # Slippery-ground movement. The browser simulates its own orb with these values.
 PHYSICS = {
-    "maxSpeed": 220,    # px/s, top speed
-    "accel": 700,       # px/s^2 applied by input (keyboard or pointer)
-    "friction": 1.5,    # exponential drag per second; lower = more slippery
+    "maxSpeed": 350,    # px/s, top speed
+    "accel": 500,       # px/s^2 applied by input (keyboard or pointer); low = slidey turns
+    "friction": 0.4,    # exponential drag per second; lower = more slippery (ice: half speed after ~1.7 s)
     "wallBounce": 0.0,  # fraction of speed kept when hitting an arena wall (0 = stop dead)
-    "stopSpeed": 8,     # px/s; with no input, slower than this comes to a stop
+    "stopSpeed": 4,     # px/s; with no input, slower than this comes to a stop
 }
 
 # Player-vs-player collisions (decided by the server).

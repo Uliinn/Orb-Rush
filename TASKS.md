@@ -12,13 +12,48 @@ Feature wishlist and progress tracker for Orb Rush.
 
 ## To do
 
-_Nothing waiting._
+- [ ] **Giant Wanderers**
+  - Make Wanderers (the red X triangles) 4× the size of Hunters: radius 14 → 56 px, for both drawing and the hit area.
+  - Give each enemy type its own radius instead of one shared `ENEMY_R`.
+  - Scale the red X and the red edge thickness so they still look right.
+  - Spawn rules must use the bigger size: keep Wanderers far enough from players and fully inside the walls.
+  - Maybe make them a bit slower to make up for being easier to hit.
+- [ ] **Score makes your orb heavier**
+  - Your orb's weight (mass) grows with your score, for example `mass = 1 + score / 10`, capped at about 4 so it never becomes unplayable.
+  - **Heavier means:**
+    - Harder to speed up and to turn: acceleration from input is divided by mass.
+    - Harder to slow down: drag is divided by mass, so heavy orbs glide further on the ice.
+    - Top speed stays the same; heavy orbs just take longer to reach it and to stop.
+  - **Bounces (elastic, see *Player bouncing: fully elastic*):** switch from the equal-mass formula to the unequal-mass elastic formula. A heavy orb barely moves when a light one hits it, and it sends the light orb flying, maybe into the spikes.
+    - Total momentum and energy are kept (fully elastic), as now.
+    - A light orb hit by a heavy one may briefly go faster than top speed. Allow that, and make sure the anti-cheat check and the browser's speed cap accept speeds set by the server after a bounce.
+  - The server calculates mass from the score it already tracks, so it can't be faked. The browser uses the same formula for its own orb.
+  - Dying resets the score to 0, so you become light again. This gives a nice risk-versus-reward balance.
+  - Show the weight somehow, for example a thicker outline or a slightly bigger orb as mass grows. If the orb gets bigger, its hit area grows too, so decide on purpose.
 
 ## In progress
 
 _Nothing right now._
 
 ## Done
+
+- [x] **Icier floor** (2026-12-14, tested locally, not deployed yet)
+  - `PHYSICS`: maxSpeed 350, accel 500, friction 0.4, stopSpeed 4 (the suggested values).
+  - Simulated feel: 0 → top speed in ~0.8 s; half speed ~1.7 s after letting go; coasting from top speed glides ~860 px; braking actively stops in ~100 px / 0.6 s. At top speed you see ~300 px ahead, so walls stay avoidable if you brake.
+  - Anti-cheat follows `maxSpeed` automatically (distance budget now ~201 px, velocity cap 402 px/s). Tested: speed hack moved 234 px of 1500, teleport 201 px, honest gliding never corrected.
+  - Hunters 160 → 200 px/s: at 160 they were trivial to outrun at 350. Running straight at one, you need to turn back ~300 px away. Wanderers stay at 120 (see **Giant Wanderers**).
+  - Elastic bounces now hand over up to 350 px/s, and the hit orb glides far, so bumping someone towards the spikes is a real move.
+  - Updated two unit tests whose fixed numbers assumed the old speeds; all 45 pass, plus the movement and death integration tests.
+  - Original spec:
+    - Make it really feel like ice: much lower friction and a higher top speed.
+    - Starting point for tuning (in `PHYSICS`, [src/game.py](src/game.py)):
+      - `friction` 1.5 → about 0.4. Today an orb loses half its speed in about 0.5 s after you let go; with 0.4 that becomes about 1.7 s.
+      - `maxSpeed` 220 → about 350 px/s.
+      - `accel` 700 → about 500, so starting and turning also feel slidey.
+      - `stopSpeed` 8 → about 4, so orbs creep to a stop instead of halting.
+    - The anti-cheat speed limit is based on `maxSpeed`, so check it follows the new value automatically.
+    - Recheck the enemy speeds (Hunter 160, Wanderer 120). Players should still be able to escape, but with a lot of sliding.
+    - Spiky walls become much more dangerous on ice. Check the game is still fun, not frustrating.
 
 - [x] **Enemy triangles (NPCs)** (2026-12-14, tested locally, not deployed yet)
   - Black triangles with red edges, pointing where they move. **Hunter** (red dot, 160 px/s) chases the nearest player and picks again every 3 s; **Wanderer** (red X, 120 px/s) roams between random spots.

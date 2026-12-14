@@ -2,7 +2,7 @@
 
 A tiny real-time multiplayer browser game, built as an experiment to **try out Cloudflare Workers**: specifically, how far you can get with a serverless platform, a stateful game server written in **Python**, and nothing but the free plan.
 
-Players are coloured circles in a shared 4000 × 3000 arena; the camera follows your orb, with a minimap in the corner. Move around on slippery ground, grab the glowing orbs, bump other players, and climb the live scoreboard. But the walls are lined with spikes, and evil triangles roam the arena (hunters chase you, wanderers drift around): touch either and you explode, lose your score, and respawn. Anyone who opens the same room name joins the same game, on desktop or mobile.
+Players are coloured circles in a shared 4000 × 3000 arena; the camera follows your orb, with a minimap in the corner. Slide around on icy ground, grab the glowing orbs, bump other players, and climb the live scoreboard. But the walls are lined with spikes, and evil triangles roam the arena (hunters chase you, wanderers drift around): touch either and you explode, lose your score, and respawn. Anyone who opens the same room name joins the same game, on desktop or mobile.
 
 > This is a learning project, not a production game. It exists to explore the Cloudflare Workers platform.
 
@@ -37,7 +37,7 @@ Players are coloured circles in a shared 4000 × 3000 arena; the camera follows 
 1. The browser loads the page (served by Static Assets) and opens a WebSocket to `/ws?room=NAME&name=PLAYER`.
 2. The Worker turns the room name into a Durable Object ID (`idFromName`) and forwards the connection. Everyone asking for the same room name reaches **the same** instance.
 3. The `GameRoom` accepts the socket with the Hibernation API, gives the player an ID, colour and spawn point, and sends them the current room state.
-4. The ground is **slippery**: input applies a force, orbs keep their momentum and glide to a stop. Each browser simulates its own orb (instant response, even on laggy connections) using physics settings the server sends in the `welcome` message, and reports position + velocity about 20 times per second.
+4. The ground is **icy**: input applies a force, orbs keep their momentum and glide to a stop. Each browser simulates its own orb (instant response, even on laggy connections) using physics settings the server sends in the `welcome` message, and reports position + velocity about 20 times per second.
 5. The server **validates and arbitrates**:
    - **Anti-cheat:** each player has a distance budget that refills at max speed (plus 15% slack) and can save up at most 0.5 s for lag, and a message rate limit (25/s, bursts of 40). Moves beyond the budget are clamped and the player is sent a correction.
    - **Bouncing:** the server detects player-vs-player contact, separates the orbs and exchanges momentum along the hit direction, fully elastically (a fast orb pushes a slow one harder, and no speed is lost), then corrects both players.
@@ -116,7 +116,7 @@ Redeploying after a change is the same `npm run deploy`. It takes seconds and ke
 
 - **Keyboard:** WASD or arrow keys
 - **Mouse / touch:** press and hold on the arena; your circle is pushed toward the pointer
-- The ground is slippery: you keep gliding when you let go, and you can bump other players around
+- The ground is icy: you keep gliding a long way when you let go (steer against it to brake), and you can bump other players around
 
 ## Free plan notes
 
